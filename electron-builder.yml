@@ -1,0 +1,19 @@
+appId: dev.hitools.electron
+productName: HiTools Electron
+directories:
+  output: release
+files:
+  - out/**/*
+asar: true
+mac:
+  category: public.app-category.developer-tools
+  identity: '-'
+  target: dmg
+win:
+  target: nsis
+linux:
+  target: AppImage
+  category: Development
+extraResources:
+  - build/apps.dex
+  - scripts/android/LICENSE

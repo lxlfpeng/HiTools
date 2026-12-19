@@ -1,0 +1,218 @@
+.json-workspace,
+.json-document:not([hidden]),
+.json-part {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.json-workspace {
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.25;
+}
+.mac .json-workspace {
+  font-family:
+    'Helvetica Neue',
+    -apple-system,
+    sans-serif;
+  -webkit-font-smoothing: auto;
+}
+.json-part.preview {
+  container-type: inline-size;
+}
+.node-search {
+  padding: 0 4px 0 6px;
+  label {
+    margin-right: 1px;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0 4px;
+    height: 28px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
+    &:focus-within {
+      border-color: var(--underline);
+    }
+    input {
+      min-width: 0;
+      flex: 1;
+      height: 100%;
+    }
+    button:has(svg:only-child) {
+      height: 18px;
+      padding: 0;
+      border: 0;
+      background: none;
+    }
+  }
+  button:has(svg:only-child),
+  button:has(svg + span) {
+    padding: 0 3px;
+    gap: 4px;
+  }
+  button[title^='全部']:has(svg) {
+    padding: 0 8px;
+    svg {
+      display: none;
+    }
+  }
+  input::placeholder {
+    color: var(--muted);
+    opacity: 1;
+  }
+  &.compact-search button[title^='全部']:has(svg) {
+    padding: 0 4px;
+    span {
+      display: none;
+    }
+    svg {
+      display: block;
+    }
+  }
+  > span {
+    flex: none;
+    width: max-content;
+  }
+  &[data-hide-count] > span {
+    position: absolute;
+    visibility: hidden;
+  }
+  &[data-hide-count] label > svg {
+    display: none;
+  }
+}
+@container (max-width:359px) {
+  .node-search button span {
+    display: none;
+  }
+}
+.node-tree {
+  [role='treeitem'] {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: max-content;
+    padding-right: 3px;
+    img {
+      width: 16px;
+      height: 16px;
+      object-fit: contain;
+      image-rendering: pixelated;
+    }
+    button {
+      position: relative;
+      margin-left: -18px;
+      margin-right: -4px;
+      width: 18px;
+      height: 19px;
+    }
+    margin-left: 3px;
+    &[aria-selected='true'] {
+      background: var(--inactive);
+      box-shadow: 0 0 0 100vw var(--inactive);
+      clip-path: inset(0 -100vw);
+    }
+  }
+  &:focus-within [aria-selected='true'] {
+    --inactive: var(--native-selection);
+    color: white;
+  }
+}
+
+.json-code {
+  .cm-content .cm-matchingBracket,
+  .cm-sourceBracket {
+    background: #99ccff;
+    border-radius: 3px;
+  }
+  [data-theme='dark'] & .cm-content .cm-matchingBracket {
+    background: #6b8189;
+    outline: 1px solid #6a8088;
+  }
+  [data-theme='dark'] & .cm-sourceBracket {
+    background: transparent;
+  }
+  .cm-gutters {
+    background: var(--code-bg);
+    border-color: var(--gutter-line);
+    color: var(--gutter);
+  }
+  .cm-lineNumbers .cm-gutterElement {
+    min-width: 17px;
+    padding: 0 0 0 2px;
+  }
+  .cm-activeLineGutter {
+    background: transparent;
+    color: var(--gutter-current);
+  }
+  .cm-foldGutter .cm-gutterElement {
+    width: 15px;
+    padding: 0;
+  }
+  .fold-arrow {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    color: var(--fold-arrow);
+    touch-action: none;
+    transition: opacity 150ms linear;
+    &::before {
+      content: '';
+      width: 11px;
+      height: 11px;
+      background: currentColor;
+      clip-path: polygon(
+        3px 1px,
+        3px 2.5px,
+        6px 5.5px,
+        3px 8.5px,
+        3px 10px,
+        4.5px 10px,
+        9px 5.5px,
+        4.5px 1px
+      );
+    }
+    &[aria-expanded='true'] {
+      opacity: 0;
+      &::before {
+        transform: rotate(90deg);
+      }
+    }
+    &:hover {
+      color: var(--fold-hover);
+    }
+  }
+  .cm-gutters:hover .fold-arrow {
+    opacity: 1;
+  }
+}
+
+.json-code .fold-preview {
+  position: fixed;
+  z-index: 30;
+  pointer-events: none;
+  white-space: pre;
+  max-width: min(80vw, 780px);
+  max-height: 70vh;
+  overflow: hidden;
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--code-text);
+  background: var(--code-bg);
+  font:
+    12px/15px Menlo,
+    monospace;
+  tab-size: 5;
+}

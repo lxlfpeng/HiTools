@@ -1,0 +1,12 @@
+node_modules/
+out/
+dist/
+release/
+coverage/
+.playwright/
+*.log
+.DS_Store
+*.tsbuildinfo
+.env*
+!.env.example
+.idea/

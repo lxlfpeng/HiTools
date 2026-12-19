@@ -1,0 +1,68 @@
+export type Theme = 'light' | 'dark' | 'system'
+export interface Settings {
+  theme: Theme
+  compact: boolean
+  folded: string[]
+  layout: 'grid' | 'list'
+  favorites: string[]
+  trackRecent: boolean
+  recent: string[]
+}
+export interface Digests {
+  name: string
+  bytes: number
+  values: Record<string, string>
+}
+export interface JsonFile {
+  id: number
+  name: string
+}
+export interface Desktop {
+  adb: import('./adb').AdbBridge
+  chooseJson: () => Promise<JsonFile | undefined>
+  readJson: (id: number) => Promise<string | undefined>
+  cancelJson: (id: number) => void
+  readSession: () => Promise<import('./session').Session | null>
+  writeSession: (session: import('./session').Session | null | undefined, leaving: boolean) => boolean
+  chooseHash: () => Promise<string | undefined>
+  hashes: (
+    action: 'text' | 'cancel' | 'repeat',
+    text?: string,
+    ticket?: number
+  ) => Promise<Digests | undefined>
+  onHashProgress: (run: (data: { ticket: number; name: string; percent: number }) => void) => () => void
+  copyText: (text: string) => Promise<void>
+  pasteText: () => Promise<string>
+  openText: () => Promise<{ text: string; name: string } | undefined>
+  saveText: (text: string, name: string) => Promise<boolean>
+  onCommand: (run: (command: string) => void) => () => void
+  platform: string
+  load: () => Promise<{ version: string; preferences: Settings }>
+  save: (preferences: Settings) => Promise<void>
+  onSettings: (open: () => void) => () => void
+}
+
+function ids(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return [...new Set(value.filter((id) => typeof id === 'string' && /^[a-z0-9-]{1,48}$/.test(id)))].slice(
+    0,
+    256
+  )
+}
+
+export function addRecent(previous: string[], id: string) {
+  return [id, ...previous.filter((item) => item !== id)].slice(0, 10)
+}
+
+export function settings(input?: unknown): Settings {
+  const data = input && typeof input === 'object' ? (input as Partial<Settings>) : {}
+  return {
+    theme: data.theme === 'dark' || data.theme === 'light' ? data.theme : 'system',
+    compact: data.compact === true,
+    folded: ids(data.folded),
+    layout: data.layout === 'list' ? 'list' : 'grid',
+    favorites: ids(data.favorites),
+    trackRecent: data.trackRecent !== false,
+    recent: data.trackRecent === false ? [] : ids(data.recent).slice(0, 10)
+  }
+}

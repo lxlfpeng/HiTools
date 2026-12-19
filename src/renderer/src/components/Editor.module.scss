@@ -1,0 +1,35 @@
+.pane {
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 260px;
+  background: var(--surface);
+  > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 44px;
+    padding: 0 15px;
+    color: var(--secondary);
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+  }
+  textarea {
+    padding: 16px;
+    resize: none;
+    width: 100%;
+    flex: 1;
+    font:
+      14px/1.75 ui-monospace,
+      Menlo,
+      Consolas,
+      monospace;
+  }
+  &:focus-within {
+    border-color: var(--primary);
+  }
+}

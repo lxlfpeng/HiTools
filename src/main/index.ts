@@ -1,0 +1,148 @@
+import { installAdb } from './adb'
+import { installSessions } from './sessions'
+import { installHashes } from './hashes'
+import { installDocuments } from './documents'
+import { app, BrowserWindow, ipcMain, Menu, MenuItem, nativeTheme, session } from 'electron'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { settings } from '../shared/settings'
+
+const mac = process.platform === 'darwin'
+const profile =
+  app.commandLine.getSwitchValue('user-data-dir') || join(app.getPath('appData'), 'HiTools-Electron')
+mkdirSync(profile, { recursive: true })
+app.setPath('userData', profile)
+app.setPath('sessionData', profile)
+app.setName('HiTools Electron')
+const file = join(profile, 'preferences.json')
+const devURL = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
+let main: BrowserWindow | null = null
+
+function loadSettings() {
+  try {
+    return settings(JSON.parse(readFileSync(file, 'utf8')))
+  } catch {
+    return settings()
+  }
+}
+
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1190,
+    height: 800,
+    minWidth: 900,
+    minHeight: 610,
+    show: false,
+    title: 'HiTools',
+    autoHideMenuBar: true,
+    ...(mac && {
+      titleBarStyle: 'hiddenInset',
+      trafficLightPosition: { x: 18, y: 19 },
+      // Deliver the activating click to the editor (including its fold gutter).
+      acceptFirstMouse: true
+    }),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#3c3f41' : '#f2f2f2',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false
+    }
+  })
+  main = win
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (event) => event.preventDefault())
+  win.once('ready-to-show', () => win.show())
+  win.on('closed', () => {
+    main = null
+  })
+  if (devURL) void win.loadURL(devURL)
+  else void win.loadFile(join(__dirname, '../renderer/index.html'))
+}
+
+if (!app.requestSingleInstanceLock()) app.quit()
+else {
+  app.on('second-instance', () => {
+    if (!main) return createWindow()
+    if (main.isMinimized()) main.restore()
+    main.show()
+    main.focus()
+  })
+  app.whenReady().then(() => {
+    session.defaultSession.setPermissionRequestHandler((_wc, _perm, respond) => respond(false))
+    session.defaultSession.setPermissionCheckHandler(() => false)
+    if (!devURL)
+      session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+        callback({
+          responseHeaders: {
+            ...details.responseHeaders,
+            'Content-Security-Policy': [
+              "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-src 'none'; connect-src 'none'"
+            ]
+          }
+        })
+      })
+    ipcMain.handle('preferences:load', (event) => {
+      if (event.senderFrame !== main?.webContents.mainFrame) throw new Error('Invalid sender')
+      return { version: app.getVersion(), preferences: loadSettings() }
+    })
+    ipcMain.handle('preferences:save', (event, input) => {
+      if (event.senderFrame !== main?.webContents.mainFrame) throw new Error('Invalid sender')
+      const data = settings(input)
+      writeFileSync(file + '.tmp', JSON.stringify(data), { mode: 0o600 })
+      renameSync(file + '.tmp', file)
+      nativeTheme.themeSource = data.theme
+    })
+    const saving = installDocuments(() => main)
+    installSessions(profile, () => main, saving)
+    installHashes(() => main)
+    installAdb(() => main)
+    const command = (label: string, accelerator: string, id: string) => ({
+      label,
+      accelerator,
+      click: () => main?.webContents.send('document:command', id)
+    })
+    nativeTheme.themeSource = loadSettings().theme
+    const menu = Menu.buildFromTemplate([
+      {
+        label: 'HiTools',
+        submenu: [
+          { label: '关于 HiTools', role: 'about' },
+          {
+            label: '设置…',
+            accelerator: 'CmdOrCtrl+,',
+            click: () => main?.webContents.send('settings:open')
+          },
+          { type: 'separator' },
+          { role: 'hide', label: '隐藏 HiTools' },
+          { role: 'quit', label: '退出 HiTools' }
+        ]
+      },
+      {
+        label: '文件',
+        submenu: [command('打开文件…', 'Ctrl+O', 'open'), command('保存文件…', 'Ctrl+S', 'save')]
+      },
+      { role: 'editMenu', label: '编辑', id: 'edit' },
+      {
+        label: '工具',
+        submenu: [command('切换布局', 'Ctrl+L', 'layout'), command('新建标签', 'Ctrl+N', 'new')]
+      },
+      { role: 'viewMenu', label: '视图' },
+      { role: 'windowMenu', label: '窗口' }
+    ])
+    const edit = menu.getMenuItemById('edit')!.submenu!
+    edit.insert(0, new MenuItem(command('清空', 'Ctrl+D', 'clear')))
+    edit.insert(1, new MenuItem(command('格式化', mac ? 'Ctrl+F' : 'Ctrl+Shift+F', 'format')))
+    edit.insert(2, new MenuItem(command('搜索内容', 'CmdOrCtrl+F', 'find')))
+    edit.insert(3, new MenuItem({ type: 'separator' }))
+    Menu.setApplicationMenu(menu)
+    createWindow()
+    app.on('activate', () => {
+      if (!main) createWindow()
+    })
+  })
+  app.on('window-all-closed', () => {
+    if (!mac) app.quit()
+  })
+}
