@@ -288,7 +288,7 @@ case "$1" in
         esac ;;
       *'find . -mindepth'*)
         if [ -e listing ]; then cat listing; else printf '81b4|10|20|./A.txt\n81b4|10|20|./B.txt\n'; fi ;;
-      'head -c '*) delay_if_requested; if [ -e new-inode ]; then echo "new-secret"; else echo "preview of $3"; fi ;;
+      'head -c '*) delay_if_requested; if [ -e new-inode ]; then echo "new-secret"; elif [ -f preview-text ]; then cat preview-text; else echo "preview of $3"; fi ;;
       *"$PWD/device/"*)
         # macOS mv lacks Android toybox's -T (treat destination as a file).
         /bin/sh -c 'stat() {

@@ -253,17 +253,31 @@ function quote(text: string) {
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029')
 }
-export function serialize(node: JsonNode, indent = 0, level = 0): string {
+// Emit each token once. Joining a complete subtree at every level repeatedly
+// copies its contents and prevents callers from bounding the output as it grows.
+export function writeJson(node: JsonNode, indent: number, write: (part: string) => void, level = 0) {
   const object = node.kind === 'object'
-  if (!object && node.kind !== 'array') return node.kind === 'string' ? quote(node.value) : node.value
-  const pad = (n: number) => (indent && node.children.length ? '\n' + ' '.repeat(n * indent) : '')
-  const fields = node.children.map(
-    (child) =>
-      pad(level + 1) +
-      (object ? quote(child.key) + (indent ? ': ' : ':') : '') +
-      serialize(child, indent, level + 1)
-  )
-  return (object ? '{' : '[') + fields.join(',') + pad(level) + (object ? '}' : ']')
+  if (!object && node.kind !== 'array') {
+    write(node.kind === 'string' ? quote(node.value) : node.value)
+    return
+  }
+  write(object ? '{' : '[')
+  if (node.children.length) {
+    const pad = indent ? '\n' + ' '.repeat((level + 1) * indent) : ''
+    for (const [index, child] of node.children.entries()) {
+      if (index) write(',')
+      if (pad) write(pad)
+      if (object) write(quote(child.key) + (indent ? ': ' : ':'))
+      writeJson(child, indent, write, level + 1)
+    }
+    if (indent) write('\n' + ' '.repeat(level * indent))
+  }
+  write(object ? '}' : ']')
+}
+export function serialize(node: JsonNode, indent = 0, level = 0): string {
+  const parts: string[] = []
+  writeJson(node, indent, (part) => parts.push(part), level)
+  return parts.join('')
 }
 export function formatJson(text: string, indent = 4) {
   return serialize(parse(text), indent)

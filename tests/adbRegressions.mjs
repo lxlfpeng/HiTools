@@ -132,6 +132,7 @@ beforeEach(async () => {
     'reverse',
     'scanning',
     'listing',
+    'preview-text',
     'packages',
     'frozen',
     'freeze-list',
@@ -374,6 +375,145 @@ test('a process belonging to another Android user cannot stop the current user�
   await button('停止应用').click()
   await until(async () => !!(await read('mutations')))
   assert.equal((await read('mutations')).trim(), 'am force-stop --user 0 dev.a')
+})
+test('file preview formats XML and JSON locally and restores the original', async () => {
+  await write('listing', '81b4|10|20|./layout.xml\n81b4|10|20|./data.JSON\n')
+  const xml =
+    '<?xml version="1.0"?><hierarchy><node index="0" text="a > b &amp; c" class="android.widget.FrameLayout"/><p>one <b>two</b> three</p><x xml:space="preserve"> <b/> </x><v><![CDATA[<info>]]></v></hierarchy>'
+  await write('preview-text', xml)
+  await tab('文件')
+  await text('layout.xml').click()
+  const preview = panel.locator('.device-preview')
+  const lines = () => preview.locator('.cm-line').allTextContents()
+  await button('格式美化').click()
+  await button('查看原文').waitFor()
+  assert.deepEqual(await lines(), [
+    '<?xml version="1.0"?>',
+    '<hierarchy>',
+    '  <node',
+    '    index="0"',
+    '    text="a > b &amp; c"',
+    '    class="android.widget.FrameLayout"/>',
+    '  <p>one <b>two</b> three</p>',
+    '  <x xml:space="preserve"> <b/> </x>',
+    '  <v><![CDATA[<info>]]></v>',
+    '</hierarchy>'
+  ])
+  const fold = preview.locator('.cm-foldGutter').getByTitle('折叠')
+  await fold.last().click()
+  await preview.locator('.cm-foldPlaceholder').waitFor()
+  assert.ok(!(await lines()).some((line) => line.includes('index=')))
+  await button('查看原文').click()
+  assert.deepEqual(await lines(), [xml])
+  await button('格式美化').click()
+  await write('preview-text', '{"id":9007199254740993,"a":[true,null]}')
+  await text('data.JSON').click()
+  await button('格式美化').waitFor()
+  assert.equal((await lines()).length, 1)
+  await text('data.JSON').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '预览' }).click()
+  await dialog().getByRole('button', { name: '格式美化' }).click()
+  await dialog().getByRole('button', { name: '查看原文' }).waitFor()
+  assert.deepEqual(await dialog().locator('.cm-line').allTextContents(), [
+    '{',
+    '  "id": 9007199254740993,',
+    '  "a": [',
+    '    true,',
+    '    null',
+    '  ]',
+    '}'
+  ])
+  assert.equal(await read('mutations'), '')
+  await page.keyboard.press('Escape')
+})
+test('file preview keeps malformed or truncated XML and JSON readable', async () => {
+  await write(
+    'listing',
+    '81b4|10|20|./bad.xml\n81b4|10|20|./dtd.xml\n81b4|10|20|./bad.json\n81b4|10|20|./large.json\n'
+  )
+  await tab('文件')
+  const preview = panel.locator('.device-preview')
+  for (const [name, raw] of [
+    ['bad.xml', '<x><b></x>'],
+    ['dtd.xml', '<!DOCTYPE x [<!ENTITY value "test">]><x>&value;</x>'],
+    ['bad.json', '{"a":}']
+  ]) {
+    await write('preview-text', raw)
+    await text(name).click()
+    await button('格式美化').click()
+    await preview.getByRole('alert').waitFor()
+    assert.deepEqual(await preview.locator('.cm-line').allTextContents(), [raw])
+  }
+  await write('preview-text', '["' + 'x'.repeat(100000) + '"]')
+  await text('large.json').click()
+  await preview.getByText(/仅预览前/).waitFor()
+  assert.equal(await button('格式美化').isDisabled(), true)
+})
+test('file preview preserves styled Android text and allows a DOCTYPE literal in CDATA', async () => {
+  await write('listing', '81b4|10|20|./strings.xml\n81b4|10|20|./markup.xml\n')
+  await tab('文件')
+  const preview = panel.locator('.device-preview')
+  const styled = '<string name="cta"><b>确认</b>　<i>支付</i></string>'
+  const adjacent = '<string name="hi"><b>Hi</b><i>!</i></string>'
+  const preserved = '<x xml:space="&#112;reserve"><a/>   <b/></x>'
+  const cdata = '<htmlText><![CDATA[<!DOCTYPE html>]]></htmlText>'
+  for (const [fileName, items] of [
+    ['strings.xml', [styled, adjacent, preserved]],
+    ['markup.xml', [cdata]]
+  ]) {
+    await write('preview-text', '<resources>' + items.join('') + '</resources>')
+    await text(fileName).click()
+    await button('格式美化').click()
+    await button('查看原文').waitFor()
+    assert.deepEqual(await preview.locator('.cm-line').allTextContents(), [
+      '<resources>',
+      ...items.map((item) => '  ' + item),
+      '</resources>'
+    ])
+  }
+})
+test('file preview leaves ordinary logs and HTML alone and recognizes structured text', async () => {
+  await write('listing', '81b4|10|20|./app.log\n81b4|10|20|./index.html\n81b4|10|20|./settings.txt\n')
+  await tab('文件')
+  for (const [fileName, raw] of [
+    ['app.log', '[2026-05-01 11:01:02] INFO file opened'],
+    ['index.html', '<html><body><br></body></html>']
+  ]) {
+    await write('preview-text', raw)
+    await text(fileName).click()
+    await panel.locator('.device-preview').getByText(raw, { exact: true }).waitFor()
+    assert.equal(await button('格式美化').count(), 0)
+  }
+  await write('preview-text', '[1,2,3]')
+  await text('settings.txt').click()
+  await button('格式美化').click()
+  await button('查看原文').waitFor()
+})
+test('file preview reports depth and output limits separately and discards background results on switch', async () => {
+  await write('listing', '81b4|10|20|./deep.json\n81b4|10|20|./wide.json\n81b4|10|20|./ok.json\n')
+  await tab('文件')
+  const preview = panel.locator('.device-preview')
+  const deep = '['.repeat(256) + '0' + ']'.repeat(256)
+  const wide = '{"id":1,"children":'.repeat(160) + '[' + '0,'.repeat(35000) + '1]' + '}'.repeat(160)
+  for (const [fileName, raw, reason] of [
+    ['deep.json', deep, /嵌套/],
+    ['wide.json', wide, /过大/]
+  ]) {
+    await write('preview-text', raw)
+    await text(fileName).click()
+    await button('格式美化').click()
+    const alert = preview.getByRole('alert')
+    await alert.waitFor()
+    assert.match(await alert.innerText(), reason)
+    assert.doesNotMatch(await alert.innerText(), /格式有误/)
+  }
+  await write('preview-text', '{"ok":true}')
+  await button('格式美化').click()
+  await text('ok.json').click()
+  await button('格式美化').click()
+  await button('查看原文').waitFor()
+  assert.deepEqual(await preview.locator('.cm-line').allTextContents(), ['{', '  "ok": true', '}'])
+  assert.equal(await preview.getByRole('alert').count(), 0)
 })
 test('leaving Files while a preview loads cannot create an invisible modal', async () => {
   await tab('文件')

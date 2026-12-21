@@ -273,6 +273,56 @@
       overflow: auto;
       user-select: text;
     }
+    .structured-preview {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      .device-toolbar {
+        padding: 0 7px;
+        .spacer {
+          font:
+            600 11px Menlo,
+            monospace;
+          color: var(--muted);
+        }
+        .format-preview {
+          width: auto;
+          padding: 0 6px;
+          color: var(--accent-link);
+          svg {
+            width: 14px;
+          }
+        }
+      }
+      .preview-note {
+        padding: 5px 8px;
+        font-size: 12px;
+        background: var(--files-hover);
+      }
+      .preview-code {
+        flex: 1;
+        min-height: 0;
+      }
+      .cm-editor {
+        height: 100%;
+        outline: 0;
+      }
+      .cm-scroller {
+        font:
+          12px/1.55 Menlo,
+          monospace;
+        overflow: auto;
+      }
+      .cm-content.cm-lineWrapping {
+        user-select: text;
+        word-break: break-all;
+      }
+      .cm-gutters {
+        color: var(--muted);
+        background: var(--files-bg);
+        border-color: var(--luna-color-border);
+      }
+    }
     .device-music {
       display: flex;
       flex-direction: column;

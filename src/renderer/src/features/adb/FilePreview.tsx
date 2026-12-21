@@ -10,6 +10,8 @@ import 'luna-video-player/css'
 import 'luna-music-player/css'
 import 'luna-music-visualizer/css'
 import 'luna-text-viewer/css'
+import { previewFormat } from './previewKind'
+import { StructuredPreview } from './StructuredPreview'
 import { bridge, reason } from './common'
 import type { Entry } from '../../../../shared/adb'
 
@@ -88,10 +90,14 @@ export function FilePreview({
   if (kind === 'video') return <VideoPlayer theme={theme} url={data.url} hotkey={false} />
   if (kind === 'audio') return <Music name={file.name} url={data.url!} theme={theme} />
   const text = data.text || ''
+  const format = previewFormat(path, text)
+  const truncated = text.length > 100000
+  const visible = text.slice(0, 100000)
+  if (format) return <StructuredPreview text={visible} format={format} truncated={truncated} />
   return (
     <TextViewer
       theme={theme}
-      text={text.length > 100000 ? text.slice(0, 100000) + '\n…（仅预览前 100,000 个字符）' : text}
+      text={truncated ? visible + '\n…（仅预览前 100,000 个字符）' : visible}
       escape
       wrapLongLines
     />

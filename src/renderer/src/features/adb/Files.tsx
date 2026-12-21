@@ -92,6 +92,12 @@ export function Files() {
   const transfers = useTransfers(serial)
   const locked = busy || reading || editing || !active || !data
   const full = (file: Entry) => (path === '/' ? '' : path) + '/' + file.name
+  const previewKey = JSON.stringify([
+    serial,
+    path,
+    selected?.name,
+    selected?.sourceVersion ?? selected?.version
+  ])
   const files = useMemo(
     () => data?.rows.filter((file) => matches(file.name, query)).map(toFile) || [],
     [data, query]
@@ -370,7 +376,7 @@ export function Files() {
               <Pane weight={prefs.right} minSize={180} visible={prefs.preview} className="device-preview">
                 {active && prefs.preview && dialog !== 'preview' && (
                   <FilePreview
-                    key={selected?.name}
+                    key={previewKey}
                     file={selected}
                     serial={serial}
                     theme={theme}
@@ -429,7 +435,13 @@ export function Files() {
       {active && dialog === 'preview' && selected && (
         <FlatDialog title={selected.name} width={800} onCancel={() => show(undefined)}>
           <div className="device-preview large">
-            <FilePreview serial={serial} theme={theme} file={selected} path={full(selected)} />
+            <FilePreview
+              key={previewKey}
+              serial={serial}
+              theme={theme}
+              file={selected}
+              path={full(selected)}
+            />
           </div>
         </FlatDialog>
       )}
