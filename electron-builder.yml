@@ -17,3 +17,5 @@ linux:
 extraResources:
   - build/apps.dex
   - scripts/android/LICENSE
+  - from: build/apk-rules
+    to: apk-rules

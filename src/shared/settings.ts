@@ -18,6 +18,8 @@ export interface JsonFile {
   name: string
 }
 export interface Desktop {
+  manageApkRules: (cmd: import('./apk').RuleCommand) => Promise<import('./apk').RuleResponse>
+  apkRules: () => Promise<import('./apk').RuleSnapshot>
   adb: import('./adb').AdbBridge
   chooseJson: () => Promise<JsonFile | undefined>
   readJson: (id: number) => Promise<string | undefined>

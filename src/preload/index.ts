@@ -6,6 +6,8 @@ const blocked = () =>
     (el) => el.getClientRects().length
   )
 const desktop: Desktop = {
+  manageApkRules: (cmd) => ipcRenderer.invoke('apk:manage', cmd),
+  apkRules: () => ipcRenderer.invoke('apk:rules'),
   adb: {
     onManagerTheme(receive) {
       const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)

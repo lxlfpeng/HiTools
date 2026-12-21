@@ -13,7 +13,7 @@ npm run dev
 
 | 命令 | 用途 |
 | --- | --- |
-| `npm test` | 运行 ADB、JSON、原子保存、JWT、时间戳、文本和偏好设置测试 |
+| `npm test` | 运行 APK 分析、ADB、JSON、原子保存、JWT、时间戳、文本和偏好设置测试 |
 | `npm run typecheck` | 检查 TypeScript 类型 |
 | `npm run build` | 构建主进程、预加载脚本及渲染界面至 out |
 | `npm run preview` | 运行已有的生产构建 |
@@ -43,6 +43,7 @@ macOS 包名为 HiTools Electron，使用本地临时签名。公开分发前需
 | 文本处理 | 统计、逐行处理、命名与标点转换、编码转换、文件读写 |
 | 哈希计算 | 计算文本和文件的 MD5、SHA-1、SHA-256、SHA-512，支持比对与大小写切换 |
 | UUID 生成 | 单次生成 1 到 1000 个 UUID v4 |
+| APK 分析 | 本地分析 APK、APKS、APKM 和 XAPK，展示 SDK、原生库、组件、权限、签名、加固和安全特征，支持独立规则管理 |
 | ADB 管理 | 连接 Android 设备并进行文件、应用、进程、性能、终端、布局、截屏、录屏和日志操作 |
 
 UUID 生成保留 Electron 现有实现，Swing 版尚无完整对应页面。JSON 转实体与 Swing 1.0.0 一致，打开“功能待开发”页面，尚不生成实体类。代码格式化、内容对比、正则表达式、加解密和二维码生成已标为待迁移。
@@ -52,6 +53,47 @@ UUID 生成保留 Electron 现有实现，Swing 版尚无完整对应页面。JS
 切换工具会保留当前窗口的工作内容。默认不跨重启保存输入。主动开启「启动时恢复上次会话」后，JSON 标签会以明文保存在偏好文件同目录的 `session.json`。旧版浏览器本地存储中的会话在首次成功迁移后清除。正常退出时如果会话保存失败，可以取消退出。关闭选项会清除快照。会话不保存 JWT 等其他工具的输入。
 
 偏好设置仅记录主题、布局、侧栏状态、折叠的分组、收藏和最近使用的工具 ID 等。关闭最近使用会清空记录。macOS 偏好文件位于 `~/Library/Application Support/HiTools-Electron/preferences.json`。
+
+## APK 分析
+
+在「Android 工具 → APK 分析」拖入单个安装包，或点击「选择安装包」。解析在本机独立 Web Worker 中完成，支持取消。单文件最大 512 MiB，解析时累计解压预算 1 GiB，90 秒超时。文件和结果不上传，不写入历史。使用「清空结果」释放当前报告。
+
+- 概览中的统计可直接进入各列表。SDK 可展开查看来源与匹配证据。原生库按 ABI 筛选，展开查看 ELF 和 ZIP 对齐。组件可按类型、进程和 Action 筛选。权限列表反映清单声明，签名页展示解析到的证书与指纹，不验证签名有效性。
+- APKS、APKM、XAPK 会选出主包并汇总各包原生库、加固和安全特征。权限、签名、组件等以主包为准。缺少命中的库仍保留在原生库列表中。
+- 「加固检测」按完整路径、库名、文件特征、路径正则和 DEX 字符串列出打包或加固线索。「安全特征」按 ROOT、模拟器、反调试、代理与 VPN 分类，展示命中字符串及来源文件。单条通用特征可能产生误报。静态扫描无法证明应用实际执行了某种检查，也无法覆盖加密、动态加载的代码或原生代码中的检测行为。
+
+### 规则管理
+
+在选择安装包前或分析结果页打开「规则管理」。切换规则来源可以查看版本、搜索、分类筛选、导入和导出。更新规则后关闭窗口会重新分析当前文件。
+
+- SDK 识别使用 LibChecker-Rules 的 portable v5 发布包。点击「检查更新」后如有新版本，再点击「更新至…」下载并核对发布清单、大小、SHA-256 和数据格式。
+- 加固检测和安全特征分别使用 ApkCheckPack 的 `pkg/pack/data.go` 与 `pkg/anti/data.go`。版本取自上游 main 分支提交时间，界面展示日期和提交号。程序从 GitHub 提交订阅源读取版本，再按提交号读取数据声明，不执行下载的 Go 代码。仅手动检查或更新时联网，上游格式不兼容时保留当前版本。
+- 离线导入使用相同分类下导出的 HiTools JSON 规则包（最多 24 MiB）。请仅使用可信来源，内容摘要不能验证发布者身份。每个来源保留一个可回退版本，也可恢复内置。更新包损坏时会提示并使用内置版本。
+- 自定义规则独立保存，支持新增、编辑、删除和导入导出。导入时按类型和特征合并，重名项经确认后替换，未涉及的规则保留。其他规则的更新和回退不会修改自定义文件。
+
+### 规则和扩展
+
+[离线规则包](build/apk-rules/manifest.json) 包含来源版本、规则数量和 catalog.json 的 SHA-256。构建和日常使用均不需要相邻源码仓库。解析器固定在 [vendor/libchecker](vendor/libchecker)，独立规则通过 electron-builder 的 extraResources 分发到 resources/apk-rules。上游版本与许可见 [NOTICE](build/apk-rules/NOTICE.txt)。
+
+每次分析重新加载规则。可选的自定义文件放在偏好设置目录下的 `apk-rules/custom.json`。使用单独的 `--user-data-dir` 时，以指定目录为准。支持最多 2,000 条精确匹配，文件上限 512 KiB。类型 0、1、2、3、4、9 依次对应原生库文件名、Service、Activity、Receiver、Provider、Intent Action。自定义规则仅补充官方未命中的条目，相同类型与名称不能重复。文件无效会告警并跳过。
+
+```json
+{
+  "schema": 1,
+  "rules": [
+    { "type": 0, "name": "libexample.so", "label": "内部 SDK" },
+    { "type": 1, "name": "org.example.SyncService", "label": "内部 SDK" }
+  ]
+}
+```
+
+[规则存储](src/main/apkRules.ts) 将每个来源的当前版本与上一版本写入偏好设置目录下的 `apk-rules/<kind>-state.json`，通过临时文件原子替换。内置的 SDK 目录清单和加固、安全特征包分别见 `manifest.json`、`pack.json` 和 `anti.json`。ApkCheckPack 本地检出未附明确的再分发许可，对外分发前请确认规则授权。
+
+维护者更新内置数据时可以执行以下操作。
+
+1. 在可信的 LibChecker-Web 检出目录运行 `npm run generated:generate`，再在 HiTools 根目录执行 `node scripts/apk-rules.mjs ../LibChecker-Web`。
+2. 从干净的 ApkCheckPack 检出目录生成两份特征库，执行 `node --experimental-strip-types scripts/apk-features.mjs ../ApkCheckPack`。
+3. 检查版本与摘要变化，运行 `npm test` 和 `npm run test:apk`。如需额外测试联网检查和加固规则升级，在 macOS 或 Linux 上运行 `HITOOLS_APK_ONLINE=1 npm run test:apk`。窗口测试使用临时用户目录。
 
 ## ADB 管理
 
