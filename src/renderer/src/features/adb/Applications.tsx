@@ -4,7 +4,7 @@ import { Download, Play, Square, PackagePlus, LayoutGrid, List, ZoomIn, ZoomOut 
 import type { Package, PackageAction } from '../../../../shared/adb'
 import { Menu, type Popup, type Action } from '../../components/widgets'
 import { Filter, matches, Refresh, Status } from './common'
-import { PackageDialog, PackageIcons, PackageList } from './PackageViews'
+import { PackageDialog, PackageIcons, PackageList, packageStatus } from './PackageViews'
 import { usePackages } from './usePackages'
 
 const layoutKey = 'adb.application.layout'
@@ -60,7 +60,8 @@ export function Applications() {
   const multiple = chosen.length > 1
   const app = chosen.length === 1 ? chosen[0] : undefined
   const hasEnabled = chosen.some((item) => item.enabled)
-  const hasDisabled = chosen.some((item) => !item.enabled)
+  const hasDisabled = chosen.some((item) => !item.enabled && item.frozen === false)
+  const unknown = list.filter((item) => item.frozen === null).length
   function copyNames(ids: string[]) {
     void window.desktop.copyText(ids.join('\n'))
   }
@@ -122,7 +123,13 @@ export function Applications() {
         { title: '停止', run: () => act('stop', item) },
         null,
         { title: '禁用', disabled: !item.enabled, run: () => act('disable', item) },
-        { title: '启用', disabled: item.enabled, run: () => act('enable', item) },
+        item.frozen
+          ? { title: '解冻并启动', run: () => void s.operate('thaw', item) }
+          : {
+              title: '启用',
+              disabled: item.enabled || item.frozen !== false,
+              run: () => act('enable', item)
+            },
         null,
         { title: '清除数据', run: () => act('clear', item) },
         { title: '卸载', run: () => act('uninstall', item) }
@@ -203,15 +210,22 @@ export function Applications() {
         <button disabled={s.busy || !app} onClick={() => show(app?.id)}>
           应用信息
         </button>
-        <button disabled={disabled || !hasEnabled} onClick={() => act('launch')}>
-          <Play size={14} />
-          启动
-        </button>
+        {app?.frozen ? (
+          <button disabled={disabled} onClick={() => void s.operate('thaw', app)}>
+            <Play size={14} />
+            解冻并启动
+          </button>
+        ) : (
+          <button disabled={disabled || !hasEnabled} onClick={() => act('launch')}>
+            <Play size={14} />
+            启动
+          </button>
+        )}
         <button disabled={disabled} onClick={() => act('stop')}>
           <Square size={13} />
           停止
         </button>
-        {(hasEnabled || !hasDisabled) && (
+        {(hasEnabled || !chosen.length) && (
           <button disabled={disabled} onClick={() => act('disable')}>
             禁用
           </button>
@@ -233,6 +247,11 @@ export function Applications() {
         </button>
       </div>
 
+      {unknown > 0 && (
+        <div className="adb-bar" role="alert">
+          {unknown} 个应用的速冻状态未知，暂不可启用。请刷新重试。
+        </div>
+      )}
       <div className="device-apps">
         <div
           ref={container}
@@ -278,7 +297,8 @@ export function Applications() {
         )}
       <Status state={multiple ? { ...s, message: '' } : s} busyText={s.progress}>
         {user && '用户 ' + user + '　'}
-        {list.length} 个应用　{multiple ? '已选中 ' + chosen.length + ' 个应用' : app?.id}
+        {list.length} 个应用　
+        {multiple ? '已选中 ' + chosen.length + ' 个应用' : app && app.id + ' · ' + packageStatus(app)}
         {multiple && s.message && '　' + s.message}
       </Status>
       {s.active && info && user && <PackageDialog key={info.id} info={info} close={() => show(undefined)} />}

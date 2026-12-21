@@ -166,6 +166,37 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     return row ?? null
   }
 
+  async function changePackageState(
+    win: BrowserWindow,
+    adb: ReturnType<typeof client>,
+    serial: string,
+    user: string,
+    pkg: string,
+    action: 'enable' | 'disable' | 'thaw',
+    current: () => boolean
+  ) {
+    const refresh = async () => {
+      const app = await readPackage(adb, serial, user, pkg)
+      if (win.isDestroyed() || !current()) throw Error('设备或应用列表已变化')
+      win.webContents.send('adb:package-update', { serial, user, id: pkg, app })
+      if (!app) throw Error('应用不存在，请刷新列表')
+      return app
+    }
+    // Revalidate after confirmation, including each target of a mixed batch.
+    const before = await refresh()
+    if (!before.enabled && before.frozen == null) throw Error('速冻状态未知，请刷新后重试')
+    if (action === 'enable' && before.frozen) throw Error('应用已速冻，请单独选择“解冻并启动”')
+    if (action === 'thaw' ? !before.frozen : before.enabled !== (action === 'disable'))
+      throw Error('应用状态已变化，请重新选择操作')
+    await applyPackageAction(adb, action, user, pkg)
+    const after = await refresh()
+    if (action === 'disable' ? after.enabled || after.frozen !== false : !after.enabled)
+      throw Error(
+        action === 'thaw' ? '解冻未生效，请从手机桌面打开应用后刷新' : '操作未生效，请检查手机上的应用状态'
+      )
+    return action === 'thaw' ? '已解冻并启动 ' + pkg : '操作成功'
+  }
+
   async function exportApk(
     win: BrowserWindow,
     adb: ReturnType<typeof client>,
@@ -559,6 +590,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       case 'stop':
       case 'clear':
       case 'uninstall':
+      case 'thaw':
       case 'enable':
       case 'disable': {
         const user = value
@@ -575,6 +607,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
           clear: '清空应用数据',
           uninstall: '卸载',
           disable: '禁用',
+          thaw: '通过手机桌面入口解冻并启动',
           stop: '强制停止',
           enable: ''
         }[command]
@@ -591,6 +624,16 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
             throw Error('进程归属已变化，请刷新进程列表')
           await adb.checkUser(user)
         }
+        if (command === 'enable' || command === 'disable' || command === 'thaw')
+          return changePackageState(
+            win,
+            adb,
+            serial,
+            user,
+            pkg,
+            command,
+            () => states.get(serial) === session
+          )
         const result = await applyPackageAction(adb, command, user, pkg)
         if (command === 'clear' && states.get(serial) === session)
           clearCachedUsage(cachedPackages(serial, user), pkg)
@@ -647,16 +690,18 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     if (!win || !inventory || typeof action !== 'string') throw Error('请刷新应用列表后重试')
     const adb = target(serial, true)
     const transfers = fileTransfers(win, serial, adb, async () => false)
+    const current = () => cachedPackages(serial, user) === inventory
     return runPackageBatch(
       win,
       serial,
       adb,
       (pkg, folder) => exportApk(win, adb, transfers, serial, user, pkg, folder),
+      (pkg, command) => changePackageState(win, adb, serial, user, pkg, command, current),
       user,
       action,
       ids,
       inventory,
-      () => cachedPackages(serial, user) === inventory
+      current
     )
   })
   ipcMain.handle('adb:install-drop', (e, serial: string, user: string, files: string[]) => {

@@ -22,6 +22,22 @@ export function iconUrl(app: Package) {
     ? 'data:image/png;base64,' + app.icon
     : fallback
 }
+export function packageStatus(app: Package) {
+  if (!app.enabled && app.frozen === null) return '速冻状态未知'
+  return app.enabled ? '已启用' : app.frozen ? '已速冻' : '已禁用'
+}
+
+export function packageIcon(app: Package) {
+  const wrapper = document.createElement('span')
+  wrapper.className = 'package-icon'
+  wrapper.dataset.state = packageStatus(app)
+  wrapper.title = packageStatus(app)
+  const img = document.createElement('img')
+  img.src = iconUrl(app)
+  img.alt = ''
+  wrapper.append(img)
+  return wrapper
+}
 const date = (ms?: number) => (ms ? dateFormat(new Date(ms), 'yyyy-mm-dd HH:MM:ss') : '—')
 const size = (bytes?: number) => (bytes == null ? '—' : fileSize(bytes))
 const sizeCmp = (a: string, b: string) => fileSize(a) - fileSize(b)
@@ -84,7 +100,7 @@ export function PackageIcons({
       list.map((app) => ({
         src: iconUrl(app),
         name: escape(app.label || app.id),
-        style: { borderRadius: '20%', filter: app.enabled ? '' : 'grayscale(100%)' }
+        style: { borderRadius: '20%' }
       })),
     [list]
   )
@@ -96,6 +112,9 @@ export function PackageIcons({
     root.current?.querySelectorAll<HTMLElement>('.luna-icon-list-item').forEach((tile, index) => {
       const app = list[index]
       tile.dataset.package = app.id
+      tile.dataset.state = packageStatus(app)
+      tile.title = (app.label || app.id) + ' · ' + packageStatus(app)
+      tile.setAttribute('aria-description', packageStatus(app))
       tile.setAttribute('role', 'option')
       tile.setAttribute('aria-selected', 'false')
       elements.set(app.id, tile)
@@ -183,11 +202,7 @@ export function PackageIcons({
 
 function row(app: Package) {
   const label = document.createElement('span')
-  const img = document.createElement('img')
-  img.src = iconUrl(app)
-  img.alt = ''
-  if (!app.enabled) img.style.filter = 'grayscale(100%)'
-  label.append(img, app.label || app.id)
+  label.append(packageIcon(app), app.label || app.id)
   const { appSize, dataSize, cacheSize } = app
   return {
     label,
@@ -202,7 +217,7 @@ function row(app: Package) {
     appSize: size(appSize),
     dataSize: size(dataSize),
     cacheSize: size(cacheSize),
-    enabled: app.enabled ? '已启用' : '已禁用',
+    enabled: packageStatus(app),
     firstInstallTime: date(app.installed),
     lastUpdateTime: date(app.updated)
   }
@@ -289,7 +304,7 @@ export function PackageDialog({ info, close }: { info: Package; close: () => voi
   const [expanded, expand] = useState(false)
   const state = useRead('appInfo', info.id, 0, !expanded)
   const details = {
-    状态: info.enabled ? '已启用' : '已禁用',
+    状态: packageStatus(info),
     系统应用: info.system ? '是' : '否',
     '最低 SDK': info.minSdk,
     '目标 SDK': info.targetSdk,
@@ -304,7 +319,9 @@ export function PackageDialog({ info, close }: { info: Package; close: () => voi
   return (
     <FlatDialog title="应用信息" width={expanded ? 640 : 452} onCancel={close}>
       <div className="package-summary">
-        <img src={iconUrl(info)} alt="" />
+        <span className="package-icon" data-state={packageStatus(info)}>
+          <img src={iconUrl(info)} alt="" />
+        </span>
         <div>
           <strong>{info.label || info.id}</strong>
           <CopyValue name="包名" value={info.id} />
@@ -313,6 +330,9 @@ export function PackageDialog({ info, close }: { info: Package; close: () => voi
       </div>
       {info.partial && (
         <p className="adb-tip">应用服务暂时不可用，名称、版本和大小等信息可能来自上次读取。</p>
+      )}
+      {info.frozen === null && (
+        <p className="adb-tip">无法确认应用是否已速冻，已暂停启用操作。请刷新列表重试。</p>
       )}
       {expanded ? (
         <pre className="flat-description">{state.error || state.data || '正在读取…'}</pre>

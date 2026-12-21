@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import LunaDataGrid from 'luna-data-grid/react'
 import fileSize from 'licia/fileSize'
 import type { Package, ProcessRow } from '../../../../shared/adb'
 import { useApp } from '../../store'
 import { bridge, Filter, matches, useRead } from './common'
-import { iconUrl } from './PackageViews'
+import { packageIcon } from './PackageViews'
 import './processes.scss'
 
 const onlyKey = 'adb.process.onlyPackage'
@@ -29,10 +29,7 @@ function processName(row: ProcessRow, name: string, app?: Package) {
   if (!app) return name
   const label = document.createElement('span')
   label.title = row.name
-  const icon = document.createElement('img')
-  icon.src = iconUrl(app)
-  icon.alt = ''
-  label.append(icon, name)
+  label.append(packageIcon(app), name)
   return label
 }
 
@@ -65,6 +62,41 @@ export function Processes() {
       closed = true
     }
   }, [serial, user, revision, packageRevision])
+
+  // A phone-side launch can thaw an app between two top samples. Only recheck
+  // affected packages, once per new process, instead of fetching every icon.
+  const observed = useRef(new Set<string>())
+  useEffect(() => {
+    if (!s.active || !user || apps?.user !== user || apps.packageRevision !== packageRevision) {
+      observed.current.clear()
+      return
+    }
+    const identities = new Set<string>()
+    const changed = new Set<string>()
+    for (const row of s.data?.rows ?? []) {
+      if (!row.pkg || apps.items.get(row.pkg)?.enabled !== false) continue
+      identities.add(row.identity)
+      if (!observed.current.has(row.identity)) changed.add(row.pkg)
+    }
+    observed.current = identities
+    for (const id of changed) {
+      const previous = apps.items.get(id)
+      bridge
+        .run(serial, 'app', id, user)
+        .then((latest) => {
+          setApps((current) => {
+            if (!current || current.user !== user || current.items.get(id) !== previous) return current
+            const items = new Map(current.items)
+            if (latest) items.set(id, latest)
+            else items.delete(id)
+            return { ...current, items }
+          })
+        })
+        .catch(() => {
+          for (const row of s.data?.rows ?? []) if (row.pkg === id) observed.current.delete(row.identity)
+        })
+    }
+  }, [s.active, s.data, serial, user, apps, packageRevision])
 
   const list = useMemo(() => {
     const result = []

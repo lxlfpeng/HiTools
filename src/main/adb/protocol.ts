@@ -158,10 +158,52 @@ export function packageStorage(output: string) {
   return result
 }
 
+// ColorOS reports a frozen package as disabled. Only the per-user Oplus
+// freeze state distinguishes it from a regular disabled application.
+export type FreezeLookup = (id: string) => boolean | null
+
+export function freezeHeader(line: string, user: string): FreezeLookup | undefined {
+  const prefix = 'FREEZE ' + user + ' '
+  if (!line.startsWith(prefix)) return
+  try {
+    const names: unknown = JSON.parse(line.slice(prefix.length))
+    if (!Array.isArray(names) || !names.every((id) => typeof id === 'string' && packageId.test(id))) return
+    const ids = new Set(names)
+    return (id) => ids.has(id)
+  } catch {
+    return
+  }
+}
+
+export function frozenPackages(dump: string, user: string): FreezeLookup {
+  if (dump.trim() === 'STANDARD') return () => false
+  const states = new Map<string, boolean | null>()
+  let id: string | undefined
+  for (const line of dump.split(/\r?\n/)) {
+    const header = line.match(/^\s*Package \[([^\]]+)\]/)
+    if (header) {
+      id = header[1]
+      continue
+    }
+    if (!id || states.has(id) || !line.trimStart().startsWith('User ' + user + ':')) continue
+    // Only verified rows can mark a disabled app as safe for ordinary enable.
+    const ofs = line.match(/\bofs=(\d+)\b/)?.[1]
+    const enabled = line.match(/\benabled=(\d+)\b/)?.[1]
+    let state: boolean | null = null
+    if (/\binstalled=true\b/.test(line)) {
+      if (enabled === '2' && ofs === '2') state = true
+      if (enabled && ['0', '2', '3', '4'].includes(enabled) && ofs === '0') state = false
+    }
+    states.set(id, state)
+  }
+  return (id) => states.get(id) ?? null
+}
+
 export function packageReader(
   user: string,
   cached: ReadonlyMap<string, Package>,
-  batch?: (rows: Package[]) => void
+  batch?: (rows: Package[]) => void,
+  frozen: FreezeLookup = () => false
 ) {
   const rows: Package[] = []
   let fallback = ''
@@ -187,6 +229,7 @@ export function packageReader(
       app.icon = fallback
       app.defaultIcon = true
     }
+    app.frozen = app.enabled ? false : frozen(app.id)
     rows.push(app)
     if (rows.length % 50 === 0) batch?.(rows.slice(-50))
   }

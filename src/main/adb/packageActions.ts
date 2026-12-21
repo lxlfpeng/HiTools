@@ -31,22 +31,23 @@ export function clearCachedUsage(inventory: Map<string, Package> | undefined, id
 // Both single and bulk actions have their confirmation and user checks at the call site.
 export async function applyPackageAction(
   adb: Device,
-  action: Exclude<PackageAction, 'exportApk'>,
+  action: Exclude<PackageAction, 'exportApk'> | 'thaw',
   user: string,
   pkg: string
 ) {
   let output: string
-  if (action === 'launch') {
+  if (action === 'launch' || action === 'thaw') {
     const intent = '--user ' + user + ' -a android.intent.action.MAIN -c android.intent.category.LAUNCHER'
     const resolved = await adb.shell('cmd package resolve-activity --brief ' + intent + ' -p ' + pkg)
     const component = resolved.split(/\r?\n/).find((line) => line.startsWith(pkg + '/'))
     if (!component) throw Error('此应用没有可启动的桌面入口')
     await adb.checkUser(user)
-    output = await adb.packageShell('am start ' + intent + ' -n ' + quote(component), user)
+    const start = action === 'thaw' ? 'am start -W ' : 'am start '
+    output = await adb.packageShell(start + intent + ' -n ' + quote(component), user)
   } else {
     output = await adb.packageShell(commands[action] + ' --user ' + user + ' ' + pkg, user)
   }
-  if (/Failure|Exception|Error:|No activities found|aborted|Failed/i.test(output))
+  if (/Failure|Exception|Error:|No activities found|aborted|Failed|Status: timeout/i.test(output))
     throw Error(output.slice(0, 500))
   if (action === 'clear' && user === '0') adb.clearedUsage.add(pkg)
   return action === 'launch' ? '已启动 ' + pkg : '操作成功'
@@ -57,6 +58,7 @@ export async function runPackageBatch(
   serial: string,
   adb: Device,
   exportApk: (pkg: string, folder: string) => Promise<string>,
+  changeState: (pkg: string, action: 'enable' | 'disable') => Promise<string>,
   user: string,
   action: PackageAction,
   ids: string[],
@@ -78,7 +80,7 @@ export async function runPackageBatch(
   })
   const targets = items.filter((item) => {
     if (action === 'launch' || action === 'disable') return item.enabled
-    if (action === 'enable') return !item.enabled
+    if (action === 'enable') return !item.enabled && item.frozen === false
     return true
   })
   if (!targets.length) throw Error('没有可执行此操作的应用')
@@ -99,6 +101,8 @@ export async function runPackageBatch(
     if (action === 'clear' || action === 'uninstall') detail.push('应用数据将被删除，此操作无法撤销。')
     if (systemCount) detail.push('包含 ' + systemCount + ' 个系统应用，操作可能影响设备正常运行。')
     if (skipped) detail.push('已排除 ' + skipped + ' 个不适用的应用。')
+    if (action === 'enable' && items.some((item) => !item.enabled && item.frozen !== false))
+      detail.push('已速冻和速冻状态未知的应用不会被启用。')
     for (const item of targets.slice(0, 10))
       detail.push((item.label ? item.label.replace(/[\r\n]/g, ' ').slice(0, 40) + '　' : '') + item.id)
     if (targets.length > 10) detail.push('另有 ' + (targets.length - 10) + ' 个应用')
@@ -134,12 +138,11 @@ export async function runPackageBatch(
     })
     try {
       if (action === 'exportApk') await exportApk(item.id, folder!)
+      else if (action === 'enable' || action === 'disable') await changeState(item.id, action)
       else await applyPackageAction(adb, action, user, item.id)
       completed.push(item.id)
       if (action === 'clear') clearCachedUsage(inventory, item.id)
       if (action === 'uninstall') inventory.delete(item.id)
-      if (action === 'enable' || action === 'disable')
-        inventory.set(item.id, { ...item, enabled: action === 'enable', key: undefined })
     } catch (e) {
       failures.push(item.id + '　' + (e instanceof Error ? e.message : String(e)))
     }

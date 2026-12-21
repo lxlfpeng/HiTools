@@ -1,3 +1,38 @@
+.adb {
+  .package-icon,
+  .package-icons .luna-icon-list-icon {
+    position: relative;
+  }
+  .package-icon {
+    display: inline-flex;
+    vertical-align: top;
+    flex: none;
+  }
+  .package-icon[data-state='已禁用'] img,
+  .package-icons [data-state='已禁用'] img {
+    filter: grayscale(100%);
+  }
+  .package-icon[data-state='已速冻']::after,
+  .package-icons [data-state='已速冻'] .luna-icon-list-icon::after {
+    content: '';
+    position: absolute;
+    width: clamp(12px, 32%, 36px);
+    aspect-ratio: 1;
+    bottom: -3px;
+    right: -3px;
+    background: url('./snowflake-badge.svg') center / contain no-repeat;
+    pointer-events: none;
+  }
+  .package-icons [data-state='已速冻'] .luna-icon-list-icon::after {
+    bottom: 3px;
+    right: 3px;
+  }
+  .luna-data-grid .package-icon[data-state='已速冻']::after {
+    width: 10px;
+    bottom: -2px;
+    right: 0;
+  }
+}
 .adb .device-apps .device-list {
   --app-highlight: #2464c5;
   --app-selected-bg: #d8e8ff;

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import type { Package } from '../../shared/adb'
 import type { client } from './client'
-import { packageId, packageReader, packageStorage } from './protocol'
+import { freezeHeader, frozenPackages, packageId, packageReader, packageStorage } from './protocol'
 
 type Adb = ReturnType<typeof client>
 type Session = {
@@ -66,9 +66,20 @@ export function packageService(adb: Adb, dex: string) {
             .then(packageStorage)
             .catch(() => undefined)
         : undefined
-    const reader = packageReader(user, cached, batch)
+    async function fallbackFreeze() {
+      const command =
+        'if [ -n "$(getprop ro.build.version.oplusrom)$(getprop ro.build.version.opporom)" ]; then ' +
+        'dumpsys package ' +
+        (list ? 'packages' : filter) +
+        " | grep -E '^  Package \\[|^    User " +
+        user +
+        ": .*ofs='; else echo STANDARD; fi"
+      const dump = await adb.shell(command, 5000).catch(() => '')
+      return frozenPackages(dump, user)
+    }
     try {
       const { proc, lines } = await connect()
+      let reader: ReturnType<typeof packageReader> | undefined
       const keys = [...cached.values()]
         .filter(
           (a) => (a.icon || a.defaultIcon) && a.key && !/[\r\n]/.test(a.key) && (list || a.id === filter)
@@ -83,6 +94,15 @@ export function packageService(adb: Adb, dex: string) {
         while (true) {
           const { done, value } = await lines.next()
           if (done || value.startsWith('ERROR ')) throw Error('应用服务已中断')
+          if (!reader) {
+            if (value.startsWith('FREEZE ')) {
+              const lookup = freezeHeader(value, user) ?? (await fallbackFreeze())
+              reader = packageReader(user, cached, batch, lookup)
+              continue
+            }
+            if (!/^(APP|HIT|END|DEFAULT) /.test(value)) continue
+            reader = packageReader(user, cached, batch, await fallbackFreeze())
+          }
           reader.accept(value)
           if (value.startsWith('END ')) break
         }
@@ -104,9 +124,15 @@ export function packageService(adb: Adb, dex: string) {
       session?.proc.stdin.end()
       session = undefined
       // Restricted Android builds can refuse app_process. Keep a basic package list available.
-      const basic = await adb.basicApps(filter, user)
+      const [basic, frozen] = await Promise.all([adb.basicApps(filter, user), fallbackFreeze()])
       // Keep display metadata from this user only. Force a full read once the service recovers.
-      return basic.map((row) => ({ ...cached.get(row.id), ...row, partial: true, key: undefined }))
+      return basic.map((row) => ({
+        ...cached.get(row.id),
+        ...row,
+        frozen: row.enabled ? false : frozen(row.id),
+        partial: true,
+        key: undefined
+      }))
     }
   }
   function read(...args: Parameters<typeof query>) {

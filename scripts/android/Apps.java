@@ -30,6 +30,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Read-only package service. The owning ADB shell is its only transport and lifetime. */
@@ -66,14 +67,17 @@ public final class Apps {
         UserHandle handle = (UserHandle) UserHandle.class.getMethod("of", int.class).invoke(null, user);
         Context context = (Context) Context.class.getMethod("createPackageContextAsUser",
                 String.class, int.class, UserHandle.class).invoke(system, "com.android.shell", 0, handle);
+        prepareProcessName(context);
         PackageManager pm = context.getPackageManager();
         int flags = Build.VERSION.SDK_INT >= 28
                 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
         boolean list = filter.equals("all") || filter.equals("user");
         List<PackageInfo> packages = list
                 ? pm.getInstalledPackages(flags) : Collections.singletonList(pm.getPackageInfo(filter, flags));
+        freezeSnapshot(context, user);
         android.content.res.Configuration config = context.getResources().getConfiguration();
-        String resources = config.getLocales().toLanguageTags() + ":" + config.densityDpi + ":" + config.uiMode;
+        String resources = "v2:" + config.getLocales().toLanguageTags() + ":" + config.densityDpi + ":" + config.uiMode;
+        Icons icons = new Icons(pm);
         File dir = cacheDirectory(user);
         Set<String> installed = new HashSet<>();
         for (PackageInfo pkg : packages) {
@@ -94,7 +98,7 @@ public final class Apps {
             if (!hit) {
                 metadata(row, pkg, app, builtIn, apkSize);
                 if (pkg.packageName.matches("[a-zA-Z0-9_.]+")) {
-                    loadIcon(pm, app, row, dir == null ? null : new File(dir, fileName), key);
+                    loadIcon(icons, app, row, dir == null ? null : new File(dir, fileName), key);
                 }
             }
             // Owner inventories use one diskstats snapshot on the desktop. The snapshot
@@ -120,8 +124,63 @@ public final class Apps {
         }
     }
 
+    // Read a fresh, user-scoped snapshot even when every icon is a cache hit.
+    // Leave out the header on unsupported ROMs so the host can use dumpsys.
+    private static void freezeSnapshot(Context context, int user) {
+        try {
+            Class<?> type = Class.forName("android.content.pm.OplusPackageManager");
+            Object manager = type.getConstructor(Context.class).newInstance(context);
+            Object result = type.getMethod("getOplusFreezedPackageList", int.class).invoke(manager, user);
+            if (result instanceof List<?>) {
+                System.out.println("FREEZE " + user + " " + new JSONArray((List<?>) result));
+            }
+        } catch (Exception | LinkageError ignored) {
+            // Optional vendor API. Never interrupt the package inventory.
+        }
+    }
+
+    private static void prepareProcessName(Context shell) {
+        // Some MediaTek drawable caches dereference this process-local field even
+        // in app_process, where systemMain() leaves it unset.
+        try {
+            Context current = (Context) Class.forName("android.app.ActivityThread")
+                    .getMethod("currentApplication").invoke(null);
+            if (current == null) return;
+            ApplicationInfo info = current.getApplicationInfo();
+            if (info.processName == null) {
+                String name = shell.getApplicationInfo().processName;
+                info.processName = name == null ? shell.getPackageName() : name;
+            }
+        } catch (Exception ignored) {
+            // A restricted framework must still be able to list packages.
+        }
+    }
+
+    private static final class Icons {
+        final PackageManager pm;
+        private String defaultImage;
+
+        Icons(PackageManager pm) {
+            this.pm = pm;
+        }
+
+        String read(ApplicationInfo app) throws Exception {
+            if (app.icon == 0) return "*";
+            try {
+                String image = icon(app.loadIcon(pm));
+                // loadIcon can silently substitute the same system icon for every APK.
+                if (defaultImage == null) defaultImage = icon(pm.getDefaultActivityIcon());
+                if (!image.equals(defaultImage)) return image;
+            } catch (Exception ignored) {
+                // Try the resource ID directly, bypassing launcher/theme substitution.
+            }
+            // Android assembles resources from the base APK and its installed splits.
+            return icon(pm.getResourcesForApplication(app).getDrawable(app.icon, null));
+        }
+    }
+
     private static File cacheDirectory(int user) {
-        File dir = new File("/data/local/tmp/hitools-icons-v1-" + user);
+        File dir = new File("/data/local/tmp/hitools-icons-v2-" + user);
         try {
             // The shell starts with umask 077. Never follow a pre-existing directory link.
             dir.mkdir();
@@ -134,7 +193,7 @@ public final class Apps {
         return null;
     }
 
-    private static void loadIcon(PackageManager pm, ApplicationInfo app, JSONObject row,
+    private static void loadIcon(Icons icons, ApplicationInfo app, JSONObject row,
                                  File file, String key) {
         if (file != null && file.isFile()) try (FileInputStream in = new FileInputStream(file)) {
             long length = in.getChannel().size();
@@ -154,9 +213,9 @@ public final class Apps {
         File temp = null;
         try {
             String label = app.labelRes == 0 && app.nonLocalizedLabel == null
-                    ? app.packageName : app.loadLabel(pm).toString();
+                    ? app.packageName : app.loadLabel(icons.pm).toString();
             row.put("label", label);
-            String image = app.icon == 0 ? "*" : icon(app.loadIcon(pm));
+            String image = icons.read(app);
             row.put("icon", image);
             if (file == null) return;
             JSONObject cache = new JSONObject().put("key", key).put("label", label).put("icon", image);

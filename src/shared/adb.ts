@@ -32,6 +32,8 @@ export interface Package {
   defaultIcon?: boolean
   system: boolean
   enabled: boolean
+  // null means Android reports disabled but the vendor state could not be verified.
+  frozen?: boolean | null
   version?: string
   installed?: number
   updated?: number
@@ -113,6 +115,7 @@ export interface AdbResults {
   appInfo: string
   install: string | PackageResult
   launch: string
+  thaw: string
   stopProcess: string
   stop: string
   enable: string

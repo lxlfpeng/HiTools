@@ -133,6 +133,11 @@ beforeEach(async () => {
     'scanning',
     'listing',
     'packages',
+    'frozen',
+    'freeze-list',
+    'ignore-change',
+    'dev.a.state',
+    'dev.b.state',
     'service-error',
     'switch-after-first',
     'fail-first'
@@ -343,7 +348,11 @@ test('a confirmed operation targets the numeric user owning the displayed list',
   await button('禁用').click()
   await until(async () => !!(await read('mutations')))
   assert.equal((await read('mutations')).trim(), 'pm disable-user --user 10 dev.a')
-  await panel.locator('.luna-icon-list-icon img[style*="grayscale"]').waitFor()
+  await panel.locator('[data-package="dev.a"][data-state="已禁用"]').waitFor()
+  assert.equal(
+    await panel.locator('[data-package="dev.a"] img').evaluate((el) => getComputedStyle(el).filter),
+    'grayscale(1)'
+  )
   assert.match(await read('commands'), /query 10 dev\.a/)
   await text('First').click({ button: 'right' })
   assert.equal(await page.getByRole('menuitem', { name: '启用' }).isEnabled(), true)
@@ -2590,6 +2599,129 @@ test('process memory sorting uses bytes for mixed units in both directions', asy
   await until(async () => (await cells.first().innerText()) === '8192k')
   assert.deepEqual(await cells.allInnerTexts(), ['8192k', '24M', '512MB'])
 })
+async function freezePair() {
+  await write(
+    'packages',
+    'APP {"id":"dev.a","label":"Ice","enabled":false}\nAPP {"id":"dev.b","label":"Off","enabled":false}\n'
+  )
+  await write('freeze-list', '["dev.a"]')
+}
+const tile = (id) => panel.locator('[data-package="' + id + '"]')
+test('ColorOS mixed enable excludes frozen apps and reads back the live result', async () => {
+  await freezePair()
+  await tab('应用')
+  await text('Ice').click()
+  assert.equal(await button('启用').count(), 0)
+  assert.ok(await button('解冻并启动').isEnabled())
+  await assert.rejects(run('review', 'enable', 'dev.a', '0'), /速冻/)
+  await text('Off').click({ modifiers: ['Shift'] })
+  await button('启用').click()
+  await panel
+    .getByRole('status')
+    .getByText(/启用成功 1 \/ 1 个应用，跳过 1 个/)
+    .waitFor()
+  assert.equal((await read('mutations')).trim(), 'pm enable --user 0 dev.b')
+  assert.equal(await tile('dev.a').getAttribute('data-state'), '已速冻')
+  assert.equal(await tile('dev.b').getAttribute('data-state'), '已启用')
+  assert.doesNotMatch(await read('commands'), /dumpsys package/)
+})
+test('ColorOS rejects stale enable and never treats an unavailable snapshot as disabled', async () => {
+  await freezePair()
+  await tab('应用')
+  await text('Off').click()
+  await write('freeze-list', '["dev.a","dev.b"]')
+  await button('启用').click()
+  await until(async () => (await tile('dev.b').getAttribute('data-state')) === '已速冻')
+  await rm(file('freeze-list'))
+  await write('frozen', 'Permission denied\n')
+  await button('应用信息').click()
+  await dialog().getByText('速冻状态未知', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(await button('启用').count(), 0)
+  await assert.rejects(run('review', 'enable', 'dev.b', '0'), /速冻/)
+  assert.equal(await read('mutations'), '')
+  await write('freeze-list', '[]')
+  await button('刷新').click()
+  await until(async () => (await tile('dev.b').getAttribute('data-state')) === '已禁用')
+})
+test('ColorOS thaw is confirmed, starts the selected app and verifies the result without pm enable', async () => {
+  await freezePair()
+  await tab('应用')
+  await text('Ice').click()
+  await app.evaluate(({ dialog }) => {
+    globalThis.thawConfirm = 0
+    dialog.showMessageBox = async (_, o) => ({
+      response: o.message.includes('解冻') && ++globalThis.thawConfirm === 2 ? 0 : 1
+    })
+  })
+  try {
+    await button('解冻并启动').click()
+    await until(async () => await app.evaluate(() => globalThis.thawConfirm === 1))
+    assert.equal(await read('mutations'), '')
+    await button('解冻并启动').click()
+    await until(async () => (await tile('dev.a').getAttribute('data-state')) === '已启用')
+    assert.match((await read('mutations')).trim(), /^am start .*dev\.a\/\.Main/)
+    assert.doesNotMatch(await read('mutations'), /pm enable/)
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 0 })
+    })
+  }
+})
+test('ColorOS ignores a successful command when the device still reports disabled', async () => {
+  await freezePair()
+  await write('ignore-change')
+  await tab('应用')
+  await text('Ice').click()
+  await text('Off').click({ modifiers: ['Shift'] })
+  await button('启用').click()
+  await dialog()
+    .getByText(/dev.b.*未生效/)
+    .waitFor()
+  assert.equal(await tile('dev.b').getAttribute('data-state'), '已禁用')
+})
+test('ColorOS new running process refreshes its cached frozen metadata', async () => {
+  await freezePair()
+  const top = 'PID %CPU TIME+ RES UID USER NAME [ARGS]\n2 4.2 0:40.22 512MB 10002 u0_a2 dev.b dev.b\n'
+  await write('top', top)
+  await tab('进程')
+  await text('Off').waitFor()
+  await write('dev.a.state', 'true\n')
+  await write('freeze-list', '[]')
+  await write('top', top + '1 1.2 1:00.01 8192k 10001 u0_a1 dev.a dev.a\n')
+  await text('Ice').waitFor({ timeout: 10000 })
+  await panel.locator('tr').filter({ hasText: 'Ice' }).locator('.package-icon[data-state="已启用"]').waitFor()
+  assert.equal((await read('commands')).match(/^query 0 all$/gm)?.length, 1)
+})
+test('ColorOS frozen apps keep color and a snowflake while regular disabled icons stay gray', async () => {
+  await write(
+    'packages',
+    'APP {"id":"dev.a","label":"Ice","enabled":false}\nAPP {"id":"dev.b","label":"Off","enabled":false}\n'
+  )
+  await write(
+    'frozen',
+    '  Package [dev.a] (123):\n    User 0: installed=true enabled=2 ofs=2\n  Package [dev.b] (456):\n    User 0: installed=true enabled=2 ofs=0\n'
+  )
+  await tab('应用')
+  await text('Ice').waitFor()
+  const style = (id) =>
+    panel.locator('[data-package="' + id + '"] img').evaluate((image) => ({
+      filter: getComputedStyle(image).filter,
+      badge: getComputedStyle(image.parentElement, '::after').backgroundImage !== 'none'
+    }))
+  assert.deepEqual(await style('dev.a'), { filter: 'none', badge: true })
+  assert.deepEqual(await style('dev.b'), { filter: 'grayscale(1)', badge: false })
+  assert.deepEqual(await style('dev.last'), { filter: 'none', badge: false })
+  await text('Ice').click()
+  await button('应用信息').click()
+  await dialog().getByText('已速冻', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await panel.getByTitle('列表视图').click()
+  await text('已速冻').waitFor()
+  await text('已禁用').waitFor()
+  await text('已启用').waitFor()
+})
+
 test('live package details refresh metadata and selected application actions together', async () => {
   await tab('应用')
   await text('First').click()

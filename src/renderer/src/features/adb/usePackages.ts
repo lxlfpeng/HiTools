@@ -141,12 +141,13 @@ export function usePackages(all: boolean, detailId?: string) {
     setReading(true)
     reloadUser((n) => n + 1)
   }
-  async function operate(action: PackageAction, item: Package) {
+  async function operate(action: PackageAction | 'thaw', item: Package) {
     if (!user || reading) return
     return perform(async () => {
       const result = await bridge.run(serial, action, item.id, user)
-      if (result && ['enable', 'disable', 'clear'].includes(action)) {
-        if (action === 'clear') await new Promise((resolve) => setTimeout(resolve, 1000))
+      // State changes are pushed from the verified device read in the main process.
+      if (result && action === 'clear') {
+        await new Promise((resolve) => setTimeout(resolve, 1000))
         const updated = await bridge.run(serial, 'app', item.id, user)
         setData((prev) =>
           prev === data
@@ -179,15 +180,14 @@ export function usePackages(all: boolean, detailId?: string) {
           return ''
         }
         const completed = new Set(result.completed)
-        if (completed.size && action !== 'launch' && action !== 'stop' && action !== 'exportApk') {
+        if (completed.size && (action === 'uninstall' || action === 'clear')) {
           setData((prev) => {
             if (prev !== data) return prev
             const rows = data.rows
               .filter((row) => action !== 'uninstall' || !completed.has(row.id))
               .map((row) => {
                 if (!completed.has(row.id)) return row
-                if (action === 'clear') return { ...row, dataSize: undefined, cacheSize: undefined }
-                return { ...row, enabled: action === 'enable' }
+                return { ...row, dataSize: undefined, cacheSize: undefined }
               })
             return { user, rows }
           })

@@ -214,6 +214,7 @@ case "$1" in
         echo "__USER__$(cat user)"
         echo "ResumedActivity: ActivityRecord{ab u$(cat user) dev.a/.Main}" ;;
       'dumpsys SurfaceFlinger '*) echo 'flips=1000' ;;
+      *'dumpsys package '*'ofs='*) if [ -f frozen ]; then cat frozen; else echo STANDARD; fi ;;
       'dumpsys diskstats')
         echo 'Package Names: ["dev.a","dev.b"]'
         echo 'App Sizes: [1048576,10485760]'
@@ -225,22 +226,31 @@ case "$1" in
           : > known-keys
           while IFS= read -r key && [ -n "$key" ]; do echo "$key" >> known-keys; done
           if [ -e service-error ]; then exit 1; fi
+          if [ -f freeze-list ]; then echo "FREEZE $owner $(cat freeze-list)"; fi
           if [ -e packages ]; then
-            cat packages
+            cat packages > rows
+          else
+            echo 'APP {"id":"dev.a","label":"First","enabled":true,"system":false,"version":"1.0","apkSize":10,"appSize":1048576,"dataSize":512,"cacheSize":256}' > rows
+            echo 'APP {"id":"dev.b","label":"Second","enabled":true,"system":false}' >> rows
+          fi
+          for pkg in dev.a dev.b; do
+            if [ -f "$pkg.state" ]; then
+              sed "/\"id\":\"$pkg\"/s/\"enabled\":[a-z]*/\"enabled\":$(cat "$pkg.state")/" rows > next-rows
+              mv next-rows rows
+            fi
+          done
+          cat rows
+          if [ -e packages ]; then
             delay_if_requested
             echo 'APP {"id":"dev.last","label":"Last","enabled":true,"system":false}'
-          else
-            if grep -q 'pm disable-user' mutations; then
-              echo 'APP {"id":"dev.a","label":"First","enabled":false,"system":false}'
-            else
-              echo 'APP {"id":"dev.a","label":"First","enabled":true,"system":false,"version":"1.0","apkSize":10,"appSize":1048576,"dataSize":512,"cacheSize":256}'
-            fi
-            echo 'APP {"id":"dev.b","label":"Second","enabled":true,"system":false}'
           fi
           echo "END $owner"
         done ;;
       'cmd package resolve-activity '*) echo "${3##* }/.Main" ;;
-      'am start '*) echo "$3" >> mutations ;;
+      'am start '*) echo "$3" >> mutations
+        if [ -e freeze-list ] && [ ! -e ignore-change ]; then
+          case "$3" in *dev.a/.Main*) echo true > dev.a.state; echo '[]' > freeze-list ;; esac
+        fi ;;
       'pm uninstall '*|'pm clear '*|'am force-stop '*|'pm enable '*|'pm disable-user '*)
         echo "$3" >> mutations
         if [ -e reassign ]; then touch reused; fi
@@ -250,7 +260,14 @@ case "$1" in
           while [ -e delay-action ]; do sleep 0.02; done
         fi
         if [ -e switch-after-first ]; then echo 10 > user; fi
-        if [ -e fail-first ] && [ "${3##* }" = dev.a ]; then echo 'Failure: protected'; else echo Success; fi ;;
+        if [ -e fail-first ] && [ "${3##* }" = dev.a ]; then echo 'Failure: protected'; exit; fi
+        if [ ! -e ignore-change ]; then
+          case "$3" in
+            'pm enable '*) echo true > "${3##* }.state" ;;
+            'pm disable-user '*) echo false > "${3##* }.state" ;;
+          esac
+        fi
+        echo Success ;;
       'dumpsys package '*) delay_if_requested; echo "details for $3" ;;
       'settings put system font_scale '*) echo "$3" >> mutations ;;
       'pm path '*)

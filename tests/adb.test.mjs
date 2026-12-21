@@ -8,6 +8,8 @@ import {
   displayGeometry,
   entries,
   inventory,
+  frozenPackages,
+  freezeHeader,
   packageReader,
   packageStorage,
   metrics,
@@ -78,6 +80,46 @@ test('app metadata requires a complete inventory for the right Android user', ()
   assert.equal(inventory(response, '10')[0].icon, 'ico')
   assert.throws(() => inventory(response, '0'))
   assert.throws(() => inventory(response.slice(0, -7), '10'))
+})
+test('ColorOS freeze status is scoped to the user and refreshed even for cached disabled apps', () => {
+  const dump = [
+    '  Package [dev.a] (123):',
+    '    User 0: installed=true enabled=2 ofs=2 stopped=true',
+    '    User 10: installed=true enabled=2 ofs=0',
+    '  Package [dev.b] (234):',
+    '    User 0: installed=true enabled=2 ofs=0',
+    '    User 10: installed=true enabled=2 ofs=2',
+    '  Package [dev.c] (345):',
+    '    User 0: installed=true enabled=2 ofs=20',
+    '  Package [dev.d] (456):',
+    '    User 0: installed=true enabled=2',
+    '  Package [dev.e] (567):',
+    '    User 0: installed=false enabled=2 ofs=2'
+  ].join('\n')
+  const frozen = frozenPackages(dump, '0')
+  assert.equal(frozen('dev.a'), true)
+  assert.equal(frozen('dev.b'), false)
+  for (const id of ['dev.c', 'dev.d', 'dev.e', 'missing']) assert.equal(frozen(id), null)
+  assert.equal(frozenPackages(dump, '10')('dev.b'), true)
+  assert.equal(frozenPackages('Permission denied', '0')('dev.a'), null)
+  assert.equal(frozenPackages('STANDARD', '0')('dev.a'), false)
+  assert.equal(freezeHeader('FREEZE 0 []', '0')('dev.a'), false)
+  assert.equal(freezeHeader('FREEZE 0 ["dev.a"]', '0')('dev.a'), true)
+  assert.equal(freezeHeader('FREEZE 0 []', '10'), undefined)
+  assert.equal(freezeHeader('FREEZE 0 [', '0'), undefined)
+  const cache = new Map([['dev.b', { id: 'dev.b', key: 'v', enabled: false, frozen: true }]])
+  const reader = packageReader('0', cache, undefined, frozen)
+  reader.accept('APP {"id":"dev.a","enabled":false}')
+  reader.accept('HIT {"id":"dev.b","key":"v"}')
+  reader.accept('END 0')
+  assert.deepEqual(
+    reader.finish().map((app) => app.frozen),
+    [true, false]
+  )
+  const enabled = packageReader('0', cache, undefined, frozen)
+  enabled.accept('APP {"id":"dev.a","enabled":true}')
+  enabled.accept('END 0')
+  assert.equal(enabled.finish()[0].frozen, false)
 })
 test('app cache reuses matching metadata only and replaces volatile storage measurements', () => {
   const cache = new Map([['dev.a', { id: 'dev.a', key: 'rev', icon: 'old', appSize: 50, dataSize: 100 }]])
