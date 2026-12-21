@@ -172,7 +172,7 @@ export const tools: Tool[] = [
     icon: Smartphone,
     accent: 'green',
     summary: '管理设备、应用与文件',
-    keywords: 'android 安卓 安装 截图 apk 概览 进程 性能 终端 布局 截屏 日志 logcat shell',
+    keywords: 'android 安卓 安装 截图 apk 概览 进程 性能 终端 布局 屏幕 截屏 录屏 MP4 日志 logcat shell',
     view: lazy(() => import('./features/adb/Adb'))
   }
 ]

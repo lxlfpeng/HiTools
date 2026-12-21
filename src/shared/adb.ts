@@ -76,6 +76,31 @@ export interface Capture {
   image: string
   display?: { width?: number; height?: number; rotation?: number }
 }
+export interface RecordSettings {
+  size: number
+  bitrate: number
+  seconds: number
+  touches: boolean
+}
+export interface Recording {
+  serial: string
+  sessionId?: number
+  saved: boolean
+  unverified: boolean
+  selected: boolean
+  url: string
+  size: number
+  width: number
+  height: number
+}
+export type RecordEvent =
+  | { state: 'restoreFailed'; serial: string }
+  | { state: 'library'; clips: Recording[] }
+  | {
+      id: string
+      state: 'recording' | 'receiving'
+      touchesUnavailable: boolean
+    }
 export interface AdbResults {
   devices: { path: string; devices: Device[] }
   openManager: void
@@ -127,6 +152,11 @@ export interface AdbResults {
   sample: Sample
   layout: string
   screenshot: Capture
+  recordings: Recording[]
+  replaceRecording: void
+  recordScreen: Recording
+  stopRecording: void
+  saveRecording: string
   savePng: string
   copyPng: string
   clearLogs: string
@@ -195,6 +225,7 @@ export interface AdbBridge {
     receive: (batch: AdbResults['apps'] & { serial: string; requestId: string }) => void
   ) => () => void
   uploadDrop: (serial: string, folder: string, files: File[]) => Promise<string>
+  onRecording: (receive: (event: RecordEvent) => void) => () => void
   onTransfer: (receive: (data: Transfer) => void) => () => void
   run: <K extends AdbAction>(
     serial: string,

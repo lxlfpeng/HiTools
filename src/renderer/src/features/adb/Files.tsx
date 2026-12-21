@@ -242,15 +242,6 @@ export function Files() {
     <div className="device-files">
       <div className="device-toolbar">
         <button
-          title="传输"
-          className={transfers.some((t) => !t.ended) ? 'running' : ''}
-          aria-pressed={prefs.transfers}
-          onClick={() => update({ transfers: !prefs.transfers })}
-        >
-          <ArrowUpDown />
-        </button>
-        <i />
-        <button
           title="后退"
           disabled={busy || reading || !index}
           onClick={() => go(history[index - 1], index - 1)}
@@ -326,6 +317,14 @@ export function Files() {
           <List />
         </button>
         <i />
+        <button
+          title="传输"
+          className={transfers.some((t) => !t.ended) ? 'running' : ''}
+          aria-pressed={prefs.transfers}
+          onClick={() => update({ transfers: !prefs.transfers })}
+        >
+          <ArrowUpDown />
+        </button>
         <button title="预览" aria-pressed={prefs.preview} onClick={() => update({ preview: !prefs.preview })}>
           <Eye />
         </button>

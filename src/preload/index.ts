@@ -62,6 +62,11 @@ const desktop: Desktop = {
       if (!paths.length || paths.some((path) => !path)) throw Error('请从访达拖入本地文件或文件夹')
       return ipcRenderer.invoke('adb:drop', serial, folder, paths)
     },
+    onRecording(receive) {
+      const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)
+      ipcRenderer.on('adb:recording', listener)
+      return () => ipcRenderer.removeListener('adb:recording', listener)
+    },
     onTransfer(receive) {
       const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)
       ipcRenderer.on('adb:transfer', listener)

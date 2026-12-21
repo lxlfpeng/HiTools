@@ -113,7 +113,7 @@ try {
     await page.getByTitle('切换到深色').click()
   await page.waitForTimeout(250)
   await shot('layout')
-  await tab('截屏')
+  await tab('屏幕')
   await scope.getByAltText('设备截图').waitFor()
   await scope.getByTitle('向右旋转').click()
   const file = join(profile, 'capture.png')

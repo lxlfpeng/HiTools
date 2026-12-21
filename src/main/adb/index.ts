@@ -13,7 +13,8 @@ import {
 } from './files'
 import { applyPackageAction, clearCachedUsage, runPackageBatch } from './packageActions'
 import { packageService } from './apps'
-import { closeMedia, installMedia, mediaUrl } from './media'
+import { recordScreen, stopRecording, saveRecording, recordingInProgress } from './recording'
+import { closeMedia, installMedia, mediaUrl, recordings, savingRecording, replaceRecording } from './media'
 import { cliStream, deviceShell, verifiedStream, type Stream } from './streams'
 import { createDeviceManager, deviceInfo, wirelessMode } from './deviceManager'
 import { openAdbCli, rootMode } from './overview'
@@ -80,6 +81,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     states.delete(serial)
     clearTransfers(serial)
     closePackages(serial)
+    stopRecording(serial)
     closeMedia(undefined, serial)
     for (const [id, stream] of streams) if (stream.serial === serial) stop(id)
   }
@@ -112,12 +114,16 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     for (const serial of services.keys()) closePackages(serial)
     states.clear()
     clearTransfers()
+    stopRecording()
     closeMedia()
     for (const id of streams.keys()) stop(id)
   }
   installMedia((serial) => states.get(serial)?.state === 'device')
   app.on('will-quit', cleanFiles)
-  app.on('before-quit', reset)
+  app.on('will-quit', () => {
+    reset()
+    closeMedia(undefined, undefined, true)
+  })
   app.on('browser-window-created', (_, win) => {
     // Closing the auxiliary manager must not reset the main window's ADB sessions.
     const resetOwner = () => {
@@ -125,7 +131,29 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       manager?.destroy()
       reset()
     }
-    win.on('closed', resetOwner)
+    win.on('close', (event) => {
+      if (win !== getWindow()) return
+      if (savingRecording()) {
+        event.preventDefault()
+        dialog.showMessageBoxSync(win, { message: '正在保存录屏，请稍后再关闭窗口。' })
+        return
+      }
+      if (!recordingInProgress() && !recordings().some((clip) => !clip.saved)) return
+      const result = dialog.showMessageBoxSync(win, {
+        type: 'warning',
+        message: '放弃录屏并关闭窗口？',
+        detail: '正在录制和尚未保存的视频将丢失。可以取消关闭，先到屏幕页面保存。',
+        buttons: ['取消', '放弃并关闭'],
+        defaultId: 0,
+        cancelId: 0
+      })
+      if (result !== 1) event.preventDefault()
+    })
+    win.on('closed', () => {
+      if (win !== getWindow()) return
+      resetOwner()
+      closeMedia(undefined, undefined, true)
+    })
     win.webContents.on('did-start-navigation', (event) => {
       if (event.isMainFrame && !event.isSameDocument) resetOwner()
     })
@@ -322,12 +350,30 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       return response
     }
     if (action === 'revealDownload') return revealDownload(serial, arg)
+    if (action === 'recordings') return recordings()
+    const notifyLibrary = () => {
+      if (!win.isDestroyed()) win.webContents.send('adb:recording', { state: 'library', clips: recordings() })
+    }
     if (action === 'closeMedia') {
-      closeMedia(arg)
+      closeMedia(arg, serial)
+      if (arg.startsWith('hitools-media://recording/')) notifyLibrary()
       return ''
     }
+    if (action === 'replaceRecording') {
+      replaceRecording(serial, arg, value)
+      notifyLibrary()
+      return
+    }
+    if (action === 'stopRecording') return stopRecording(serial, arg, value === 'cancel')
+    if (action === 'saveRecording') return saveRecording(win, serial, arg).finally(notifyLibrary)
     const session = states.get(serial)
     const adb = target(serial, action === 'install')
+    if (action === 'recordScreen') {
+      const clip = await recordScreen(win, adb, serial, dex, arg, value, session?.sessionId)
+      if (win.isDestroyed()) closeMedia(clip.url)
+      else notifyLibrary()
+      return clip
+    }
     // Transport IDs can be reused before the next device scan. Local-only
     // operations need no probe. Key and font commands verify in mutationShell.
     if (!['transfers', 'savePng', 'copyPng', 'key', 'font'].includes(action)) await adb.verifyTarget()

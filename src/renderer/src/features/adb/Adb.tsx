@@ -3,7 +3,8 @@ import { Settings, Smartphone, Wifi, Unplug } from 'lucide-react'
 import type { Device, PackageResult } from '../../../../shared/adb'
 import { useApp } from '../../store'
 import { FlatDialog } from '../../components/FlatDialog'
-import { Target, bridge, reason } from './common'
+import { LocalRecordings, useRecordings } from './LocalRecordings'
+import { CurrentRecording, Target, bridge, reason } from './common'
 import { Overview, HostButtons, type OverviewControls } from './Overview'
 import { Files } from './Files'
 import { Applications } from './Applications'
@@ -24,7 +25,7 @@ const pages = {
   性能: Performance,
   终端: Shell,
   布局: Layout,
-  截屏: Screen,
+  屏幕: Screen,
   日志: Logs
 }
 type Page = keyof typeof pages
@@ -56,6 +57,7 @@ export default function Adb() {
   const generation = useRef(0)
   const device = devices.find((d) => d.serial === serial)
   const online = device?.state === 'device'
+  const library = useRecordings(online ? device.sessionId : undefined)
   // Pending IPC calls outlive Panels on disconnect. Keep results tied to their original device.
   const [reports, setReports] = useState<BatchReport[]>([])
   const [viewing, setViewing] = useState<BatchReport>()
@@ -241,16 +243,25 @@ export default function Adb() {
           </pre>
         </FlatDialog>
       )}
+      {library.restoreWarning && (
+        <div className="adb-info" role="alert">
+          {library.restoreWarning}
+          <button onClick={library.clearWarning}>关闭</button>
+        </div>
+      )}
+      {visible && tab === '屏幕' && <LocalRecordings clips={library.other} />}
       {online ? (
-        <PackageReports.Provider value={receiveReport}>
-          <Panels
-            key={JSON.stringify([path, serial, device.sessionId])}
-            serial={serial}
-            tab={tab}
-            visible={visible}
-            controls={{ busy, action }}
-          />
-        </PackageReports.Provider>
+        <CurrentRecording.Provider value={library.current}>
+          <PackageReports.Provider value={receiveReport}>
+            <Panels
+              key={JSON.stringify([path, serial, device.sessionId])}
+              serial={serial}
+              tab={tab}
+              visible={visible}
+              controls={{ busy, action }}
+            />
+          </PackageReports.Provider>
+        </CurrentRecording.Provider>
       ) : (
         <>
           <div className="adb-bar overview-tools">

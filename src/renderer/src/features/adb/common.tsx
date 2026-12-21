@@ -9,10 +9,11 @@ import {
   useSyncExternalStore,
   type ReactNode
 } from 'react'
-import type { AdbAction, AdbResults } from '../../../../shared/adb'
+import type { AdbAction, AdbResults, Recording } from '../../../../shared/adb'
 import { RefreshCw } from 'lucide-react'
 import { FlatDialog } from '../../components/FlatDialog'
 
+export const CurrentRecording = createContext<Recording | undefined>(undefined)
 export const Target = createContext({ serial: '', active: false })
 export const bridge = window.desktop.adb
 export const reason = (err: unknown) =>

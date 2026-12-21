@@ -347,6 +347,7 @@ export function client(
     mutationShell,
     fileCommand,
     streamFile,
+    deviceGuard,
     pull,
     upload,
     currentUser,

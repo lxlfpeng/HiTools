@@ -1,5 +1,7 @@
+import type { Recording } from '../../shared/adb'
 import { protocol } from 'electron'
 import { randomUUID } from 'node:crypto'
+import { createReadStream, unlinkSync } from 'node:fs'
 import { extname } from 'node:path'
 import { Readable } from 'node:stream'
 import { once } from 'node:events'
@@ -32,25 +34,84 @@ const formats: Record<string, string> = {
 }
 type Lease = {
   serial: string
-  adb: ReturnType<typeof client>
   path: string
-  version: string
   size: number
   mime: string
   stop: Set<() => void>
-}
+} & (
+  | { local: true; clip: Recording; saving: boolean }
+  | { local?: false; adb: ReturnType<typeof client>; version: string }
+)
 const leases = new Map<string, Lease>()
-export function closeMedia(url?: string, serial?: string) {
+// A device reset only expires remote previews. Local recordings remain
+// accessible until explicitly replaced/discarded or the owner closes.
+export function closeMedia(url?: string, serial?: string, closing = false) {
   for (const [id, lease] of leases) {
     if (url !== undefined && url !== id) continue
     if (serial !== undefined && serial !== lease.serial) continue
+    if (lease.local && !closing && (!url || lease.saving)) continue
     leases.delete(id)
     for (const cancel of lease.stop) cancel()
+    if (lease.local) {
+      try {
+        unlinkSync(lease.path)
+      } catch {
+        /* Already removed. */
+      }
+    }
   }
 }
-export async function mediaUrl(adb: Lease['adb'], serial: string, path: string, listed?: string) {
+export function recordings() {
+  return Array.from(leases.values()).flatMap((item) => (item.local ? [item.clip] : []))
+}
+export function retainRecording(path: string, data: Omit<Recording, 'url' | 'saved' | 'selected'>) {
+  const url = 'hitools-media://recording/' + randomUUID()
+  const selected = !data.unverified && !recordings().some((c) => c.sessionId === data.sessionId && c.selected)
+  const clip = { ...data, url, saved: false, selected }
+  leases.set(url, {
+    serial: data.serial,
+    local: true,
+    clip,
+    saving: false,
+    path,
+    size: data.size,
+    mime: 'video/mp4',
+    stop: new Set()
+  })
+  return clip
+}
+export function savingRecording() {
+  return Array.from(leases.values()).some((item) => item.local && item.saving)
+}
+export function recordingFile(serial: string, url: string) {
+  const item = leases.get(url)
+  if (!item?.local || item.serial !== serial) throw Error('录屏已失效')
+  return item
+}
+// Promote exactly the candidate that passed decoding. A previous failed
+// preview may still be recoverable with another player, so leave it detached.
+export function replaceRecording(serial: string, previous: string, candidate: string) {
+  const old = recordingFile(serial, previous)
+  const next = recordingFile(serial, candidate)
+  if (
+    !old.clip.selected ||
+    old.saving ||
+    next.clip.selected ||
+    next.clip.unverified ||
+    old.clip.sessionId !== next.clip.sessionId
+  )
+    throw Error('录屏状态已变化，请在本地录屏中查看')
+  next.clip.selected = true
+  closeMedia(previous, serial)
+}
+export async function mediaUrl(
+  adb: ReturnType<typeof client>,
+  serial: string,
+  path: string,
+  listed?: string
+) {
   const mime = formats[extname(path).slice(1).toLowerCase()]
-  if (!mime || leases.size >= 12) throw Error('无法打开此预览')
+  if (!mime || leases.size - recordings().length >= 12) throw Error('无法打开此预览')
   const version = await sourceVersion(adb, path, listed)
   const [mode, bytes] = version.split('\n').at(-1)!.split('|')
   const size = Number(bytes)
@@ -64,9 +125,9 @@ export async function mediaUrl(adb: Lease['adb'], serial: string, path: string, 
 export function installMedia(online: (serial: string) => boolean) {
   protocol.handle('hitools-media', async (req) => {
     const item = leases.get(req.url)
-    if (!item || !online(item.serial) || !['GET', 'HEAD'].includes(req.method))
+    if (!item || (!item.local && !online(item.serial)) || !['GET', 'HEAD'].includes(req.method))
       return new Response(null, { status: 404 })
-    const { size, path, mime, adb } = item
+    const { size, path, mime } = item
     const raw = req.headers.get('range')
     const range = raw?.match(/^bytes=(\d*)-(\d*)$/)
     const start = range && !range[1] ? Math.max(0, size - Number(range[2])) : Number(range?.[1] || 0)
@@ -84,6 +145,15 @@ export function installMedia(online: (serial: string) => boolean) {
     })
     if (range) headers.set('Content-Range', `bytes ${start}-${end}/${size}`)
     const init = { status: range ? 206 : 200, headers }
+    if (item.local) {
+      if (req.method === 'HEAD') return new Response(null, init)
+      const stream = createReadStream(path, { start, end, signal: req.signal })
+      const cancel = () => stream.destroy()
+      item.stop.add(cancel)
+      stream.once('close', () => item.stop.delete(cancel))
+      return new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>, init)
+    }
+    const { adb } = item
     try {
       await adb.verifyTarget()
     } catch {

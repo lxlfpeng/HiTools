@@ -6,6 +6,7 @@ import type ImageViewer from 'luna-image-viewer'
 import 'luna-image-viewer/css'
 import { bridge, reason, useAdbTheme, useDevice } from './common'
 import { Inspector, type Hierarchy, parseHierarchy } from './Inspector'
+import { ScreenWorkspace } from './ScreenWorkspace'
 import './screen.scss'
 
 type Snapshot = {
@@ -148,7 +149,7 @@ export function Screen({ layout = false }: { layout?: boolean }) {
   const treeOnly = layout && snapshot && !snapshot.hierarchy
   const captureMessage = treeOnly
     ? ''
-    : error || (reading ? (layout ? '正在读取布局…' : '正在截取屏幕…') : '')
+    : (layout && error) || (reading ? (layout ? '正在读取布局…' : '正在截取屏幕…') : '')
   const message = s.error || s.message || captureMessage
   const hierarchy = snapshot?.hierarchy
   return (
@@ -199,32 +200,38 @@ export function Screen({ layout = false }: { layout?: boolean }) {
           }
           dimensions={dimensions}
         />
+      ) : layout ? (
+        <div className="device-toolbar">{refresh}</div>
       ) : (
-        <>
-          <div className="device-toolbar">
-            {refresh}
-            {actions}
-            <i />
-            {tools}
-            <span className="spacer" />
-            {snapshot && (
-              <span>
+        <ScreenWorkspace
+          device={s}
+          reading={reading}
+          screenshotError={error}
+          toolbar={
+            <>
+              {actions}
+              <i />
+              {tools}
+            </>
+          }
+          details={
+            snapshot && (
+              <>
                 {dimensions} PNG {fileSize(snapshot.size)}B
-              </span>
-            )}
-          </div>
-          <div className="capture-view">
-            {snapshot && (
-              <LunaImageViewer
-                theme={theme}
-                image={snapshot.image}
-                onCreate={(v) => {
-                  viewer.current = v
-                }}
-              />
-            )}
-          </div>
-        </>
+              </>
+            )
+          }
+        >
+          {snapshot && (
+            <LunaImageViewer
+              theme={theme}
+              image={snapshot.image}
+              onCreate={(v) => {
+                viewer.current = v
+              }}
+            />
+          )}
+        </ScreenWorkspace>
       )}
       {message && (
         <span

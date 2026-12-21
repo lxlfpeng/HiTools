@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 if [ "$1" = devices ]; then
+  if [ -e scan-error ]; then exit 1; fi
   if [ -f slow-scan ]; then
     mv slow-scan scanning
     while [ -f scanning ]; do sleep 0.02; done
@@ -149,6 +150,21 @@ case "$1" in
         ;;
     esac
     case "$3" in
+      *'dev.hitools.device.Record '*)
+        if [ -e late-ready ]; then
+          touch pending
+          read -r stop || exit 1
+          echo 'READY 300 150'
+        else
+          echo 'READY 300 150'
+          read -r stop || exit 1
+        fi
+        if [ -e restore-error ]; then echo TOUCHES_RESTORE_FAILED; fi
+        [ "$stop" = STOP ] || exit 1
+        echo "MP4 $(wc -c <movie.mp4 | tr -d ' ')"
+        cat movie.mp4
+        if [ -e fail-final ]; then touch probe-error; fi
+        if [ -e late-exit ]; then exit 1; fi ;;
       "stat -Lc '%f|%s|%Y|%d:%i:%y:%z' '/link.txt'")
         if [ -e target-changed ]; then echo '81b4|10|20|1:35:20:20'
         else echo '81b4|10|20|1:34:20:20'; fi ;;
@@ -190,6 +206,7 @@ case "$1" in
       *'uiautomator dump '*)
         if [ -e layout-busy ]; then echo 'ERROR: could not get idle state.'; else cat hierarchy.xml; fi ;;
       'getprop ro.serialno; getprop ro.boot.serialno')
+        if [ -e probe-error ]; then echo 'probe failed' >&2; exit 1; fi
         if [ "$transport" = 3 ] && [ -e wireless-hold ]; then delay_if_requested; fi
         if [ "$transport" = 3 ] && [ -e swap-wireless ]; then touch next-device; fi
         if [ "$transport" = 3 ] && [ -e read-error ]; then echo 'hardware lookup failed' >&2; exit 1; fi
