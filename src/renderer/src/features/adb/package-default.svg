@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <pattern id="grid" width="4.5" height="4.5" patternUnits="userSpaceOnUse">
+      <path d="M0 4.5V0H4.5" fill="none" stroke="#fff" stroke-opacity=".4" stroke-width=".5"/>
+    </pattern>
+    <linearGradient id="shade" x2="1" y2="1">
+      <stop stop-color="#14683f" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#14683f" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path fill="#3ddc84" d="M0 0h48v48H0z"/>
+  <path fill="url(#shade)" d="M14 29l15 15h19v-7L31 21z"/>
+  <path fill="url(#grid)" d="M0 0h48v48H0z"/>
+  <path fill="white" d="M14 29a10 9.5 0 0 1 20 0z"/>
+  <path stroke="white" stroke-width=".8" stroke-linecap="round" d="M17.5 17.5l2.5 4m10.5-4-2.5 4"/>
+  <g fill="#2daf69"><circle cx="19.5" cy="25" r=".9"/><circle cx="28.5" cy="25" r=".9"/></g>
+</svg>

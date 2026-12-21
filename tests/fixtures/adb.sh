@@ -9,16 +9,54 @@ if [ "$1" = devices ]; then
     exit 0
   fi
   echo '192.168.0.2:5555 offline transport_id:2'
-  echo 'review device model:Review transport_id:1'
+  if [ -e reused ]; then echo 'phoneB device model:Review transport_id:1'
+  elif [ -e rooted ] && [ -e reconnect-root ]; then echo 'review device model:Review transport_id:7'
+  else echo 'review device model:Review transport_id:1'; fi
+  if [ -e wireless ]; then
+    if [ -e wifi-delay ]; then
+      rm -f wifi-delay
+      echo '192.168.0.3:5555 offline transport_id:3'
+    elif [ -e next-device ]; then echo '192.168.0.3:5555 device model:Review transport_id:42'
+    else echo '192.168.0.3:5555 device model:Review transport_id:3'; fi
+  fi
   exit
 fi
+if [ "$1" = kill-server ] || [ "$1" = start-server ]; then
+  echo "$1" >> commands
+  exit 0
+fi
+if [ "$1" = pair ]; then
+  read -r pass
+  [ "$pass" = 123456 ] && [ "$#" = 2 ] || exit 1
+  echo "$*" >> commands
+  echo "Successfully paired to $2"
+  exit 0
+fi
+if [ "$1" = connect ]; then
+  [ "$2" = 192.168.0.3:5555 ] || exit 1
+  if [ -e wireless ]; then echo "retry $2" >> commands; echo "already connected to $2"; exit 0; fi
+  touch wireless
+  echo "$*" >> commands
+  echo "connected to $2"
+  exit 0
+fi
 if [ "$1" = disconnect ]; then
+  if [ "$2" = 192.168.0.3:5555 ]; then rm -f wireless; fi
   echo "$*" >> commands
   echo "disconnected $2"
   exit 0
 fi
-[ "$1" = -s ] && [ "$2" = review ] || exit 2
+[ "$1" = -t ] || exit 2
+transport="$2"
+case "$2" in
+  1) if [ -e rooted ] && [ -e reconnect-root ]; then exit 2; fi ;;
+  7) [ -e rooted ] && [ -e reconnect-root ] || exit 2 ;;
+  3) [ -e wireless ] && [ ! -e next-device ] || exit 2 ;;
+  42) [ -e wireless ] && [ -e next-device ] || exit 2 ;;
+  *) exit 2 ;;
+esac
 shift 2
+if [ "$transport" = 1 ] && [ -e reused ]; then echo "phoneB received $*" >> recipient; fi
 echo "$*" >> commands
 delay_if_requested() {
   if [ -e hold ]; then
@@ -28,10 +66,39 @@ delay_if_requested() {
   fi
 }
 case "$1" in
-  install) echo Success ;;
+  root)
+    if [ -e no-root ]; then echo 'adbd cannot run as root in production builds'; exit 0; fi
+    touch rooted
+    echo 'restarting adbd as root' ;;
+  forward|reverse)
+    case "$2" in
+      --list)
+        if [ "$1" = forward ]; then echo 'other tcp:1111 tcp:2222'; fi
+        if [ -e "$1" ]; then cat "$1"; fi ;;
+      --no-rebind)
+        if [ "$1" = reverse ]; then owner=UsbFfs; else owner=review; fi
+        echo "$owner $3 $4" > "$1" ;;
+      --remove) rm -f "$1" ;;
+      *) exit 2 ;;
+    esac ;;
+  tcpip) echo 'restarting in TCP mode port: 5555' ;;
+  exec-out) cat screen.png ;;
+  install)
+    if [ -e switch-install ]; then echo 10 > user; fi
+    if [ -e reassign ]; then touch reused; fi
+    echo Success ;;
   pull)
     case "$3" in "$PWD/"*) ;; *) exit 2 ;; esac
-    printf downloaded > "$3"
+    if [ -e reused ]; then printf otherphone > "$3"; exit 0; fi
+    if [ -e apk-update-on-pull ]; then touch updated-path; fi
+    if [ -e change-on-pull ]; then touch new-inode; fi
+    if [ -e swap-on-pull ]; then touch new-hardware; fi
+    if [ -e partial-apk ]; then cat partial-apk > "$3"; exit 0; fi
+    case "$2" in
+      /sdcard/d.png|/sdcard/e4.png) dd if=/dev/zero of="$3" bs=14336 count=1 2>/dev/null ;;
+      /sdcard/DCIM/Camera_0000.jpg) dd if=/dev/zero of="$3" bs=1500000 count=1 2>/dev/null ;;
+      *) printf downloaded > "$3" ;;
+    esac
     if [ -f local-race ]; then printf concurrent > output; fi ;;
   push)
     case "$3" in
@@ -43,44 +110,190 @@ case "$1" in
           exit 1
         fi
         if [ -e race ]; then printf concurrent > "device/$(cat race)"; fi
-        cp "$2" "$3" ;;
+        cp "$2" "$3"
+        if [ -e short-push ]; then printf x > "$3"; fi
+        if [ -e change-source ]; then printf 'new-content' > "$2"; fi ;;
       *) exit 2 ;;
     esac ;;
   logcat)
-    echo '12-01 11:12:13.222 123 456 D tag: preserved'
-    if [ -f new-log ]; then cat new-log; echo; fi
+    [ "$2" = -B ] || exit 2
+    cat initial-log
+    if [ -e waitlog ]; then
+      while [ -e waitlog ]; do sleep 0.02; done
+      cat delayed-log
+    fi
+    if [ -f new-log ]; then cat new-log; fi
     cat >/dev/null ;;
   shell)
-    if [ "$2" = "-e" ]; then echo 'Ready for input'; cat; exit; fi
+    if [ "$2" = "-e" ]; then echo 'Ready for input'; tee -a terminal-input; exit; fi
     [ "$2" = -T ] || exit 2
+    # Emulate the device-side checks without running Android commands on the host.
     case "$3" in
-      'am get-current-user') cat user ;;
+      's=$(getprop ro.serialno); '*)
+        if [ -e new-hardware ] || [ -e reused ] || [ -e late-swap ]; then
+          echo '设备身份已变化' >&2
+          exit 1
+        fi
+        case "$3" in
+          *"= 'TEST01' ]"*) ;;
+          *) echo 'identity mismatch' >&2; exit 1 ;;
+        esac
+        set -- "$1" "$2" "${3#*'; }; '}"
+        case "$3" in
+          '[ "$(am get-current-user)"'*)
+            case "$3" in
+              *"= '$(cat user)' ]"*) set -- "$1" "$2" "${3#*'; }; '}" ;;
+              *) echo 'user mismatch' >&2; exit 1 ;;
+            esac ;;
+        esac
+        ;;
+    esac
+    case "$3" in
+      "stat -Lc '%f|%s|%Y|%d:%i:%y:%z' '/link.txt'")
+        if [ -e target-changed ]; then echo '81b4|10|20|1:35:20:20'
+        else echo '81b4|10|20|1:34:20:20'; fi ;;
+      "stat -c '%f|%s|%Y|%d:%i:%y:%z' '/sample."*|"exec 3< '/sample."*)
+        case "$3" in
+          *sample.png*) sample=sample.png ;;
+          *sample.pdf*) sample=sample.pdf ;;
+          *sample.webm*) sample=sample.webm ;;
+          *sample.wav*) sample=sample.wav ;;
+          *) exit 2 ;;
+        esac
+        if [ "$(uname)" = Darwin ]; then identity=$(stat -f '%z|20|1:%i:20:20' "$sample")
+        else identity=$(stat -c '%s|20|1:%i:20:20' "$sample"); fi
+        case "$3" in
+          'stat -c '*) echo "81b4|$identity" ;;
+          *) # Run the actual range guard and pipeline with a local sample descriptor.
+            identity="$identity" /bin/sh -c '
+              stat() { [ "$3" = /proc/self/fd/0 ] && echo "81b4|$identity"; }
+              exec 3< "$1" || exit 1; '"${3#*; }" sh "$sample" ;;
+        esac ;;
+      "stat -c '%f|%s|%Y|%d:%i:%y:%z' "*|"current=\$(stat -c '%f|%s|%Y|%d:%i:%y:%z' "*)
+        # Exercise the actual comparison and command choice with simulated lstat and removal.
+        version='81b4|10|20|1:17:20:20'
+        if [ -e replaced ]; then version='41ed|4096|70|1:18:70:70'; fi
+        if [ -e new-inode ]; then version='81b4|10|20|1:18:20:20'; fi
+        if [ -e modified ]; then version='81b4|10|20|1:17:20.1:20.1'; fi
+        if [ -e link-entry ]; then version='a1ff|10|20|1:17:20:20'; fi
+        version="$version" PATH=/nonexistent /bin/sh -c '
+          stat() { echo "$version"; }
+          rm() { echo "rm $*" >> mutations; }
+        '"$3" ;;
+      'rm -r '*|"rm '"*|'logcat -c') echo "$3" >> mutations ;;
+      'dumpsys window displays '*) if [ -e display ]; then cat display; fi ;;
+      *'dev.hitools.device.Layout '*)
+        delay_if_requested
+        if [ -e rotated ]; then cat rotated; rm -f rotated; exit 0; fi
+        [ ! -e legacy-layout ] || exit 1
+        cat hierarchy.xml ;;
+      *'uiautomator dump '*)
+        if [ -e layout-busy ]; then echo 'ERROR: could not get idle state.'; else cat hierarchy.xml; fi ;;
+      'getprop ro.serialno; getprop ro.boot.serialno')
+        if [ "$transport" = 3 ] && [ -e wireless-hold ]; then delay_if_requested; fi
+        if [ "$transport" = 3 ] && [ -e swap-wireless ]; then touch next-device; fi
+        if [ "$transport" = 3 ] && [ -e read-error ]; then echo 'hardware lookup failed' >&2; exit 1; fi
+        if [ -e new-hardware ] || { [ "$transport" = 3 ] && [ -e wrong-wireless ]; }; then
+          echo TEST02
+        else echo TEST01; fi ;;
+      'getprop') printf '[ro.serialno]: [TEST01]\n[ro.product.marketname]: [Review Phone]\n[ro.build.version.release]: [15]\n[ro.build.version.sdk]: [35]\n' ;;
+      'ip -4 addr show wlan0')
+        if [ -e changed-ip ]; then echo 'inet 192.168.0.4/24 scope global wlan0'
+        else echo 'inet 192.168.0.3/24 scope global wlan0'; fi ;;
+      'am get-current-user')
+        if [ -e slow-owner ]; then delay_if_requested; fi
+        cat user ;;
+      'cat /proc/uptime;'*)
+        printf '90061.5 500\nMemTotal: 4096000 kB\nMemAvailable: 1024000 kB\n'
+        printf 'cpu0 10 0 0 30 0 0 0\ncpu1 10 0 0 30 0 0 0\n'
+        echo '/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq:1555500'
+        echo '/sys/devices/system/cpu/cpu1/cpufreq/scaling_cur_freq:2200000'
+        printf '__CPU_END__\ncpu0 11 0 0 33 0 0 0\ncpu1 13 0 0 31 0 0 0\n'
+        printf 'level: 83\ntemperature: 343\nvoltage: 4123\n'
+        echo 'Temperature{mValue=44.5, mType=0, mName=CPU0, mStatus=0}'
+        echo "__USER__$(cat user)"
+        echo "ResumedActivity: ActivityRecord{ab u$(cat user) dev.a/.Main}" ;;
+      'dumpsys SurfaceFlinger '*) echo 'flips=1000' ;;
+      'dumpsys diskstats')
+        echo 'Package Names: ["dev.a","dev.b"]'
+        echo 'App Sizes: [1048576,10485760]'
+        if [ -e stale-size ]; then echo 'App Data Sizes: [3145728,0]'; else echo 'App Data Sizes: [768,0]'; fi
+        echo 'Cache Sizes: [256,0]' ;;
       *app_process*)
-        echo 'APP {"id":"dev.a","label":"First","enabled":true,"system":false}'
-        echo 'APP {"id":"dev.b","label":"Second","enabled":true,"system":false}'
-        echo "END $(cat user)" ;;
+        while IFS=' ' read -r owner filter; do
+          echo "query $owner $filter" >> commands
+          : > known-keys
+          while IFS= read -r key && [ -n "$key" ]; do echo "$key" >> known-keys; done
+          if [ -e service-error ]; then exit 1; fi
+          if [ -e packages ]; then
+            cat packages
+            delay_if_requested
+            echo 'APP {"id":"dev.last","label":"Last","enabled":true,"system":false}'
+          else
+            if grep -q 'pm disable-user' mutations; then
+              echo 'APP {"id":"dev.a","label":"First","enabled":false,"system":false}'
+            else
+              echo 'APP {"id":"dev.a","label":"First","enabled":true,"system":false,"version":"1.0","apkSize":10,"appSize":1048576,"dataSize":512,"cacheSize":256}'
+            fi
+            echo 'APP {"id":"dev.b","label":"Second","enabled":true,"system":false}'
+          fi
+          echo "END $owner"
+        done ;;
+      'cmd package resolve-activity '*) echo "${3##* }/.Main" ;;
+      'am start '*) echo "$3" >> mutations ;;
       'pm uninstall '*|'pm clear '*|'am force-stop '*|'pm enable '*|'pm disable-user '*)
         echo "$3" >> mutations
-        echo Success ;;
+        if [ -e reassign ]; then touch reused; fi
+        if [ -e swap-hardware ]; then touch new-hardware; fi
+        if [ -e delay-action ]; then
+          touch doing
+          while [ -e delay-action ]; do sleep 0.02; done
+        fi
+        if [ -e switch-after-first ]; then echo 10 > user; fi
+        if [ -e fail-first ] && [ "${3##* }" = dev.a ]; then echo 'Failure: protected'; else echo Success; fi ;;
       'dumpsys package '*) delay_if_requested; echo "details for $3" ;;
       'settings put system font_scale '*) echo "$3" >> mutations ;;
-      'pm path '*) echo 'package:/data/app/dev.a/base.apk' ;;
+      'pm path '*)
+        if [ -f updated-path ]; then echo 'package:/data/app/updated/base.apk'
+        else echo 'package:/data/app/dev.a/base.apk'; fi ;;
+      'stat -Lc %s '*/base.apk*) echo 10 ;;
+      'top -b '*) if [ -f top ]; then cat top; else exit 1; fi ;;
+      'top -n 1') exit 1 ;;
       'ps -A '*) if [ -f ps ]; then cat ps; else printf '1 10001 u0_a1 10 00:00:00 dev.a\n2 1010001 u10_a1 10 00:00:00 dev.a\n'; fi ;;
       'pm list packages '*)
         case "$3" in
+          *" -d"|*" -s") exit 0 ;;
           *-U*)
             if [ -e no-uid ]; then echo 'Unknown option: -U' >&2; exit 1; fi
             delay_if_requested
             printf 'package:dev.a uid:10001\npackage:dev.b uid:10002\n' ;;
           *) printf 'package:dev.a\npackage:dev.b\n' ;;
         esac ;;
-      *'find . -mindepth'*) printf '81b4|10|20|./A.txt\n81b4|10|20|./B.txt\n' ;;
-      'head -c '*) delay_if_requested; echo "preview of $3" ;;
+      *'find . -mindepth'*)
+        if [ -e listing ]; then cat listing; else printf '81b4|10|20|./A.txt\n81b4|10|20|./B.txt\n'; fi ;;
+      'head -c '*) delay_if_requested; if [ -e new-inode ]; then echo "new-secret"; else echo "preview of $3"; fi ;;
       *"$PWD/device/"*)
         # macOS mv lacks Android toybox's -T (treat destination as a file).
-        /bin/sh -c 'mv() { if [ "$1" = -T ]; then shift; fi; /bin/mv "$@"; }
+        /bin/sh -c 'stat() {
+          if [ "$2" = "%f|%s|%Y|%d:%i:%y:%z" ]; then
+            if [ -d "$3" ]; then echo "41ed|4096|70|1:18:70:70"
+            elif [ -f "$3" ]; then echo "81b4|6|20|1:17:20:20"
+            else return 1; fi
+          elif [ "$(uname)" != Darwin ]; then /usr/bin/stat "$@"
+          elif [ "$2" = "%s" ]; then /usr/bin/stat -f "%z" "$3"
+          else /usr/bin/stat -f "%d:%i:%z:%Fm:%Fc" "$3"; fi
+        }
+        mv() {
+          if [ -e rename-race ]; then printf concurrent > "$PWD/device/renamed.txt"; fi
+          if [ "$1" = -T ] && [ "$(uname)" = Darwin ]; then shift; fi
+          /bin/mv "$@"
+        }
         '"$3" ;;
-      'getprop;'*) echo 'test device' ;;
+      'id -u') if [ -e rooted ]; then echo 0; else echo 2000; fi ;;
+      'input keyevent '*) echo "$3" >> mutations ;;
+      'getprop;'*)
+        if [ -e rooted ]; then aid=0; else aid=2000; fi
+        printf '[ro.product.model]: [Review Phone]\n__HITOOLS__1080x2160__HITOOLS__440__HITOOLS__1.0__HITOOLS__5.1__HITOOLS__8__HITOOLS__/dev/data 10000 5000__HITOOLS__inet 192.168.0.3/24__HITOOLS__MemTotal: 500 kB\nMemAvailable: 250 kB\n__HITOOLS__level: 80\n__HITOOLS__5000 0__HITOOLS__%s\n' "$aid" ;;
       *) echo "unexpected fixture command: $3" >&2; exit 2 ;;
     esac ;;
   *) exit 2 ;;

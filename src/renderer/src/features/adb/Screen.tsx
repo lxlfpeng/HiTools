@@ -1,275 +1,242 @@
-import { useState, useMemo, useEffect, useRef, type MouseEvent } from 'react'
-import {
-  ZoomIn,
-  ZoomOut,
-  RotateCw,
-  RotateCcw,
-  Maximize,
-  Download,
-  RefreshCw,
-  ChevronRight,
-  ChevronDown
-} from 'lucide-react'
-import { Filter, matches, Status, useRead } from './common'
+import { useEffect, useRef, useState } from 'react'
+import { Copy, Download, Maximize, RefreshCw, RotateCcw, RotateCw, Save, ZoomIn, ZoomOut } from 'lucide-react'
+import fileSize from 'licia/fileSize'
+import LunaImageViewer from 'luna-image-viewer/react'
+import type ImageViewer from 'luna-image-viewer'
+import 'luna-image-viewer/css'
+import { bridge, reason, useAdbTheme, useDevice } from './common'
+import { Inspector, type Hierarchy, parseHierarchy } from './Inspector'
+import './screen.scss'
 
-function parse(xml?: string) {
-  if (!xml) return []
-  const dom = new DOMParser().parseFromString(xml, 'application/xml')
-  const index = new Map<Element, number>()
-  return Array.from(dom.querySelectorAll('node'), (element, i) => {
-    const attr = (name: string) => element.getAttribute(name) || ''
-    index.set(element, i)
-    const ancestors: number[] = []
-    for (let p = element.parentElement; p && index.has(p); p = p.parentElement) ancestors.push(index.get(p)!)
-    const [x, y, right, bottom] = (attr('bounds').match(/-?\d+/g) || []).map(Number)
-    const title =
-      attr('class').split('.').at(-1) +
-      '  ' +
-      (attr('text') || attr('content-desc') || attr('resource-id').split('/').at(-1) || '')
-    return {
-      i,
-      title,
-      ancestors,
-      branch: element.childElementCount > 0,
-      x,
-      y,
-      width: right - x,
-      height: bottom - y,
-      attrs: Array.from(element.attributes, (a) => [a.name, a.value])
-    }
-  })
+type Snapshot = {
+  image: HTMLImageElement
+  size: number
+  hierarchy?: Hierarchy
+}
+
+function exportImage({ image }: Snapshot, viewer: ImageViewer | null) {
+  const element = viewer?.container.querySelector<HTMLElement>('.luna-image-viewer-image')
+  const angle = Number(element?.style.transform.match(/rotate\((-?\d+)deg\)/)?.[1] || 0)
+  if (angle % 360 === 0) return image.src
+  const { naturalWidth: w, naturalHeight: h } = image
+  const output = document.createElement('canvas')
+  output.width = angle % 180 ? h : w
+  output.height = angle % 180 ? w : h
+  const c = output.getContext('2d')!
+  c.translate(output.width / 2, output.height / 2)
+  c.rotate((angle * Math.PI) / 180)
+  c.drawImage(image, -w / 2, -h / 2)
+  return output.toDataURL()
 }
 
 export function Layout() {
   return <Screen layout />
 }
-export function Screen({ layout = false }: { layout?: boolean }) {
-  const s = useRead(layout ? 'layout' : 'screenshot')
-  const image = useRef<HTMLImageElement>(null)
-  const viewport = useRef<HTMLDivElement>(null)
-  const tree = useRef<HTMLDivElement>(null)
-  const [zoom, setZoom] = useState(0)
-  const [turn, rotate] = useState(0)
-  const [border, showBorder] = useState(false)
-  const [size, setSize] = useState([0, 0])
-  const [screen, setScreen] = useState([1, 1])
-  const [query, setQuery] = useState('')
-  const [id, select] = useState(-1)
-  const [collapsed, setCollapsed] = useState(new Set<number>())
-  const nodes = useMemo(() => parse(s.data?.xml), [s.data])
-  const node = nodes[id]
-  useEffect(() => {
-    select(-1)
-    setCollapsed(new Set())
-    setQuery('')
-  }, [nodes])
-  useEffect(() => {
-    const view = viewport.current!
-    const ob = new ResizeObserver(() => setSize([view.clientWidth, view.clientHeight]))
-    ob.observe(view)
-    return () => ob.disconnect()
-  }, [])
-  const [w, h] = screen
-  const [width, height] = turn % 2 ? [h, w] : [w, h]
-  const scale = zoom || Math.max(0.001, Math.min((size[0] - 24) / width, (size[1] - 24) / height))
-  function reset() {
-    setZoom(0)
-    rotate(0)
-  }
-  function pick(e: MouseEvent<SVGSVGElement>) {
-    const matrix = e.currentTarget.getScreenCTM()
-    if (!matrix) return
-    const { x, y } = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse())
-    // Accessibility overlays can cover the whole screen. Prefer the smallest containing view.
-    const hit = nodes
-      .filter((n) => x >= n.x && x < n.x + n.width && y >= n.y && y < n.y + n.height)
-      .sort(
-        (a, b) =>
-          a.width * a.height - b.width * b.height || b.ancestors.length - a.ancestors.length || b.i - a.i
-      )[0]
-    if (!hit) return
-    select(hit.i)
-    setQuery('')
-    setCollapsed((old) => new Set([...old].filter((id) => !hit.ancestors.includes(id))))
-    requestAnimationFrame(() =>
-      tree.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' })
-    )
-  }
-  function save() {
-    if (!s.data || !image.current) return
-    if (turn % 4 === 0) return s.run('savePng', s.data.image)
-    const canvas = document.createElement('canvas')
-    canvas.width = width
-    canvas.height = height
-    const c = canvas.getContext('2d')!
-    c.translate(width / 2, height / 2)
-    c.rotate((turn * Math.PI) / 2)
-    c.drawImage(image.current, -w / 2, -h / 2)
-    return s.run('savePng', canvas.toDataURL())
-  }
 
-  return (
+export function Screen({ layout = false }: { layout?: boolean }) {
+  const s = useDevice()
+  const { serial, revision } = s
+  const theme = useAdbTheme()
+  const [snapshot, setSnapshot] = useState<Snapshot>()
+  const [reading, setReading] = useState(true)
+  const [error, fail] = useState('')
+  const viewer = useRef<ImageViewer | null>(null)
+  // A snapshot belongs to the mounted device panel. Revisit it without taking a new screenshot.
+  useEffect(() => {
+    let closed = false
+    setReading(true)
+    fail('')
+    async function capture(retry = true): Promise<void> {
+      const result = await bridge.run(serial, 'screenshot', layout ? 'layout' : '')
+      if (closed) return
+      const image = new Image()
+      image.alt = '设备截图'
+      image.src = result.image
+      await image.decode()
+      if (closed) return
+      const raw = result.image.split(',')[1]
+      const size = (raw.length * 3) / 4 - (raw.endsWith('==') ? 2 : raw.endsWith('=') ? 1 : 0)
+      // Replace the image and discard the old tree together, even if the new tree never arrives.
+      setSnapshot({ image, size })
+      if (!layout) return
+      try {
+        const xml = await bridge.run(serial, 'layout')
+        if (closed) return
+        const hierarchy = parseHierarchy(xml)
+        const display = result.display
+        const rotation = hierarchy.root.getAttribute('rotation')
+        const width = image.naturalWidth
+        const height = image.naturalHeight
+        // A dialog or split-screen root may legitimately be smaller than the display.
+        const mismatch =
+          (display?.rotation != null && rotation != null && Number(rotation) !== display.rotation) ||
+          (display?.width != null && display.width !== width) ||
+          (display?.height != null && display.height !== height) ||
+          Array.from(hierarchy.root.children).some((node) => {
+            // Scrolling children can extend past the viewport and are clipped by the canvas.
+            const b = hierarchy.boxes.get(node)
+            return b && (b.width > width || b.height > height)
+          })
+        if (mismatch) {
+          if (retry) return capture(false)
+          throw Error('屏幕方向或尺寸已变化，请在画面稳定后刷新。')
+        }
+        setSnapshot({ image, size, hierarchy })
+      } catch (e) {
+        if (!closed) fail('截图已更新。' + reason(e))
+      }
+    }
+    void capture()
+      .catch((e) => {
+        if (!closed) fail('截图未更新。' + reason(e))
+      })
+      .finally(() => {
+        if (!closed) setReading(false)
+      })
+    return () => {
+      closed = true
+    }
+  }, [serial, layout, revision])
+  const locked = !snapshot || reading || s.busy
+  const refresh = (
+    <button title={layout ? '刷新布局' : '重新截图'} disabled={reading || s.busy} onClick={s.refresh}>
+      <RefreshCw />
+    </button>
+  )
+  const actions = (
     <>
-      <div className="adb-bar">
-        <button disabled={s.reading} onClick={s.refresh}>
-          <RefreshCw size={15} />
-          {layout ? '刷新布局' : '重新截屏'}
-        </button>
-        <button disabled={!s.data || s.busy} onClick={save}>
-          <Download size={15} />
-          保存
-        </button>
-        <button title="放大" onClick={() => setZoom(Math.min(4, scale * 1.25))}>
-          <ZoomIn size={15} />
-        </button>
-        <button title="缩小" onClick={() => setZoom(Math.max(0.02, scale / 1.25))}>
-          <ZoomOut size={15} />
-        </button>
-        <button title="实际大小" onClick={() => setZoom(1)}>
-          1:1
-        </button>
-        <button title="向左旋转" onClick={() => rotate(turn - 1)}>
-          <RotateCcw size={15} />
-        </button>
-        <button title="向右旋转" onClick={() => rotate(turn + 1)}>
-          <RotateCw size={15} />
-        </button>
-        <button title="适应窗口" onClick={reset}>
-          <Maximize size={15} />
-        </button>
-        {layout && (
-          <label>
-            <input type="checkbox" checked={border} onChange={(e) => showBorder(e.target.checked)} />
-            显示边框
-          </label>
-        )}
-      </div>
-      <div className="adb-split">
-        <div ref={viewport} className="adb-screen">
-          {s.data ? (
-            <div className="adb-image" style={{ width: width * scale, height: height * scale }}>
-              <div
-                style={{
-                  width: w * scale,
-                  height: h * scale,
-                  transform: 'translate(-50%,-50%) rotate(' + turn * 90 + 'deg)'
-                }}
-              >
-                <img
-                  ref={image}
-                  src={s.data.image}
-                  alt="设备截图"
-                  onLoad={(e) => setScreen([e.currentTarget.naturalWidth, e.currentTarget.naturalHeight])}
-                />
-                {layout && (
-                  <svg viewBox={'0 0 ' + w + ' ' + h} onClick={pick}>
-                    {border &&
-                      nodes
-                        .filter((n) => n.width > 0 && n.height > 0)
-                        .map((n) => (
-                          <rect
-                            key={n.i}
-                            x={n.x}
-                            y={n.y}
-                            width={n.width}
-                            height={n.height}
-                            stroke="#178df9"
-                            vectorEffect="non-scaling-stroke"
-                            fill="none"
-                          />
-                        ))}
-                    {node && (
-                      <rect
-                        x={node.x}
-                        y={node.y}
-                        width={node.width}
-                        height={node.height}
-                        stroke="#ff643a"
-                        vectorEffect="non-scaling-stroke"
-                        fill="#ff643a33"
-                      />
-                    )}
-                  </svg>
-                )}
-              </div>
-            </div>
-          ) : (
-            <p className="adb-placeholder">{s.error || '正在截取屏幕…'}</p>
-          )}
-        </div>
-        {layout && (
-          <div className="adb-inspector">
-            <div className="adb-bar">
-              <Filter value={query} set={setQuery} placeholder="搜索组件或属性" />
-              <button onClick={() => setCollapsed(new Set())}>展开</button>
-              <button onClick={() => setCollapsed(new Set(nodes.map((n) => n.i)))}>折叠</button>
-              <button
-                disabled={!s.data?.xml}
-                onClick={() => window.desktop.saveText(s.data!.xml!, 'layout.xml')}
-              >
-                保存 XML
-              </button>
-            </div>
-            <div className="adb-tree" ref={tree} role="tree">
-              {nodes
-                .filter((n) =>
-                  query
-                    ? matches(n.attrs.flat().join(' '), query)
-                    : !n.ancestors.some((i) => collapsed.has(i))
-                )
-                .map((n) => (
-                  <div
-                    key={n.i}
-                    role="treeitem"
-                    aria-selected={n.i === id}
-                    style={{ paddingLeft: query ? 2 : 4 + n.ancestors.length * 13 }}
-                  >
-                    <button
-                      disabled={!n.branch}
-                      onClick={() => {
-                        const next = new Set(collapsed)
-                        if (next.has(n.i)) next.delete(n.i)
-                        else next.add(n.i)
-                        setCollapsed(next)
-                      }}
-                    >
-                      {n.branch &&
-                        (collapsed.has(n.i) ? <ChevronRight size={14} /> : <ChevronDown size={14} />)}
-                    </button>
-                    <button onClick={() => select(n.i)}>{n.title}</button>
-                  </div>
-                ))}
-            </div>
-            <div className="adb-attrs">
-              {node ? (
-                <table>
-                  <tbody>
-                    {node.attrs.map(([key, value]) => (
-                      <tr key={key}>
-                        <td>{key}</td>
-                        <td>{value || '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              ) : (
-                <p className="adb-placeholder">点击截图或组件查看属性</p>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-      <Status state={s}>
-        {s.data
-          ? width +
-            ' × ' +
-            height +
-            '　' +
-            Math.round(scale * 100) +
-            '%' +
-            (layout ? '　' + nodes.length + ' 个组件' : '')
-          : ''}
-      </Status>
+      <button
+        title={layout ? '保存截图' : '保存'}
+        disabled={locked}
+        onClick={() => snapshot && s.run('savePng', exportImage(snapshot, viewer.current))}
+      >
+        <Download />
+      </button>
+      <button
+        title="复制截图"
+        disabled={locked}
+        onClick={() => snapshot && s.run('copyPng', exportImage(snapshot, viewer.current))}
+      >
+        <Copy />
+      </button>
     </>
+  )
+  const tools = (
+    <>
+      <button disabled={locked} title="向左旋转" onClick={() => viewer.current?.rotate(-90)}>
+        <RotateCcw />
+      </button>
+      <button disabled={locked} title="向右旋转" onClick={() => viewer.current?.rotate(90)}>
+        <RotateCw />
+      </button>
+      <button disabled={locked} title="放大" onClick={() => viewer.current?.zoom(0.1)}>
+        <ZoomIn />
+      </button>
+      <button disabled={locked} title="缩小" onClick={() => viewer.current?.zoom(-0.1)}>
+        <ZoomOut />
+      </button>
+      <button disabled={locked} title="实际大小" onClick={() => viewer.current?.zoomTo(1)}>
+        1:1
+      </button>
+      <button disabled={locked} title="重置" onClick={() => viewer.current?.reset()}>
+        <Maximize />
+      </button>
+    </>
+  )
+  const dimensions = snapshot && snapshot.image.naturalWidth + '×' + snapshot.image.naturalHeight
+  // Inspector already displays tree errors. Keep screenshot action feedback independent.
+  const treeOnly = layout && snapshot && !snapshot.hierarchy
+  const captureMessage = treeOnly
+    ? ''
+    : error || (reading ? (layout ? '正在读取布局…' : '正在截取屏幕…') : '')
+  const message = s.error || s.message || captureMessage
+  const hierarchy = snapshot?.hierarchy
+  return (
+    <div className="device-panel device-capture">
+      {layout && snapshot ? (
+        <Inspector
+          image={snapshot.image}
+          hierarchy={hierarchy}
+          treeStatus={error || '正在读取组件树…'}
+          theme={theme}
+          viewer={viewer}
+          leading={
+            <>
+              {refresh}
+              <button
+                disabled={locked || !hierarchy}
+                title="保存 XML"
+                onClick={() =>
+                  hierarchy &&
+                  s.perform(async () =>
+                    (await window.desktop.saveText(hierarchy.xml, 'window_hierarchy.xml')) ? 'XML 已保存' : ''
+                  )
+                }
+              >
+                <Save />
+              </button>
+              <button
+                disabled={locked || !hierarchy}
+                title="复制 XML"
+                onClick={() =>
+                  hierarchy &&
+                  s.perform(async () => {
+                    await window.desktop.copyText(hierarchy.xml)
+                    return 'XML 已复制'
+                  })
+                }
+              >
+                <Copy />
+              </button>
+            </>
+          }
+          imageTools={
+            <>
+              {tools}
+              <i />
+              {actions}
+            </>
+          }
+          dimensions={dimensions}
+        />
+      ) : (
+        <>
+          <div className="device-toolbar">
+            {refresh}
+            {actions}
+            <i />
+            {tools}
+            <span className="spacer" />
+            {snapshot && (
+              <span>
+                {dimensions} PNG {fileSize(snapshot.size)}B
+              </span>
+            )}
+          </div>
+          <div className="capture-view">
+            {snapshot && (
+              <LunaImageViewer
+                theme={theme}
+                image={snapshot.image}
+                onCreate={(v) => {
+                  viewer.current = v
+                }}
+              />
+            )}
+          </div>
+        </>
+      )}
+      {message && (
+        <span
+          role="status"
+          key={message}
+          className={
+            'device-message' + (s.error || (error && !s.message) ? ' error' : reading ? '' : ' toast')
+          }
+        >
+          {message}
+        </span>
+      )}
+    </div>
   )
 }

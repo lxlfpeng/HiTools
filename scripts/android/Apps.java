@@ -13,46 +13,74 @@ import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Looper;
 import android.os.UserHandle;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.Base64;
 import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Collections;
-import java.util.List;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import org.json.JSONObject;
 
-/** One read-only inventory request, run as the adb shell user. No service or installed APK. */
+/** Read-only package service. The owning ADB shell is its only transport and lifetime. */
 @SuppressWarnings("deprecation")
 public final class Apps {
     public static void main(String[] args) throws Exception {
-        int user = Integer.parseInt(args[0]);
-        String filter = args[1];
-        // Only the desktop holds cached images. A blank line ends its list of known revisions.
-        Set<String> known = new HashSet<>();
-        BufferedReader input = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
-        for (String key; (key = input.readLine()) != null && !key.isEmpty();) known.add(key);
         Looper.prepareMainLooper();
         Class<?> thread = Class.forName("android.app.ActivityThread");
         Object host = thread.getMethod("systemMain").invoke(null);
         Context system = (Context) thread.getMethod("getSystemContext").invoke(host);
+        BufferedReader input = new BufferedReader(new InputStreamReader(System.in, "UTF-8"));
+        try {
+            // Each request has a user/filter header, known revision keys and a blank terminator.
+            for (String header; (header = input.readLine()) != null;) {
+                String[] request = header.split(" ", 2);
+                int user = Integer.parseInt(request[0]);
+                Set<String> known = new HashSet<>();
+                for (String key; (key = input.readLine()) != null && !key.isEmpty();) known.add(key);
+                try {
+                    inventory(system, user, request[1], known);
+                    System.out.println("END " + user);
+                } catch (Exception error) {
+                    System.out.println("ERROR " + user);
+                }
+                System.out.flush();
+            }
+        } finally {
+            // Framework threads may otherwise outlive the ADB connection.
+            System.exit(0);
+        }
+    }
+
+    private static void inventory(Context system, int user, String filter, Set<String> known) throws Exception {
         UserHandle handle = (UserHandle) UserHandle.class.getMethod("of", int.class).invoke(null, user);
         Context context = (Context) Context.class.getMethod("createPackageContextAsUser",
                 String.class, int.class, UserHandle.class).invoke(system, "com.android.shell", 0, handle);
         PackageManager pm = context.getPackageManager();
         int flags = Build.VERSION.SDK_INT >= 28
                 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
-        List<PackageInfo> packages = filter.equals("all") || filter.equals("user")
+        boolean list = filter.equals("all") || filter.equals("user");
+        List<PackageInfo> packages = list
                 ? pm.getInstalledPackages(flags) : Collections.singletonList(pm.getPackageInfo(filter, flags));
         android.content.res.Configuration config = context.getResources().getConfiguration();
         String resources = config.getLocales().toLanguageTags() + ":" + config.densityDpi + ":" + config.uiMode;
-        boolean sentDefault = false;
+        File dir = cacheDirectory(user);
+        Set<String> installed = new HashSet<>();
         for (PackageInfo pkg : packages) {
             ApplicationInfo app = pkg.applicationInfo;
             if (app == null) continue;
+            String fileName = pkg.packageName + ".json";
+            installed.add(fileName);
             boolean builtIn = (app.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
             if (builtIn && filter.equals("user")) continue;
             JSONObject row = new JSONObject();
@@ -65,23 +93,14 @@ public final class Apps {
             boolean hit = known.contains(key);
             if (!hit) {
                 metadata(row, pkg, app, builtIn, apkSize);
-                try {
-                    row.put("label", app.labelRes == 0 && app.nonLocalizedLabel == null
-                            ? pkg.packageName : app.loadLabel(pm).toString());
-                    if (app.icon == 0) {
-                        if (!sentDefault) {
-                            System.out.println("DEFAULT " + icon(pm.getDefaultActivityIcon()));
-                            sentDefault = true;
-                        }
-                        row.put("icon", "*");
-                    } else {
-                        row.put("icon", icon(app.loadIcon(pm)));
-                    }
-                } catch (RuntimeException ignored) {
-                    // A missing resource must not prevent reading other apps. Retry on the next scan.
+                if (pkg.packageName.matches("[a-zA-Z0-9_.]+")) {
+                    loadIcon(pm, app, row, dir == null ? null : new File(dir, fileName), key);
                 }
             }
-            if (Build.VERSION.SDK_INT >= 26) {
+            // Owner inventories use one diskstats snapshot on the desktop. The snapshot
+            // has no user IDs, so never apply it to another Android profile.
+            if ((!list || user != 0 || known.contains("usage " + pkg.packageName))
+                    && Build.VERSION.SDK_INT >= 26) {
                 try {
                     StorageStats stats = context.getSystemService(StorageStatsManager.class)
                             .queryStatsForPackage(app.storageUuid, pkg.packageName, handle);
@@ -93,10 +112,64 @@ public final class Apps {
             }
             System.out.println((hit ? "HIT " : "APP ") + row);
         }
-        System.out.println("END " + user);
-        System.out.flush();
-        // app_process can otherwise wait for Android framework threads long after the last row.
-        System.exit(0);
+        if (list && dir != null) {
+            File[] files = dir.listFiles();
+            if (files != null) for (File file : files) {
+                if (file.getName().endsWith(".json") && !installed.contains(file.getName())) file.delete();
+            }
+        }
+    }
+
+    private static File cacheDirectory(int user) {
+        File dir = new File("/data/local/tmp/hitools-icons-v1-" + user);
+        try {
+            // The shell starts with umask 077. Never follow a pre-existing directory link.
+            dir.mkdir();
+            StructStat stat = Os.lstat(dir.getPath());
+            if (OsConstants.S_ISDIR(stat.st_mode) && stat.st_uid == Os.getuid()
+                    && (stat.st_mode & 0077) == 0) return dir;
+        } catch (Exception ignored) {
+            // Devices with restricted access can serve icons without a disk cache.
+        }
+        return null;
+    }
+
+    private static void loadIcon(PackageManager pm, ApplicationInfo app, JSONObject row,
+                                 File file, String key) {
+        if (file != null && file.isFile()) try (FileInputStream in = new FileInputStream(file)) {
+            long length = in.getChannel().size();
+            if (length > 0 && length <= 256 * 1024) {
+                byte[] bytes = new byte[(int) length];
+                new DataInputStream(in).readFully(bytes);
+                JSONObject cache = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
+                if (key.equals(cache.getString("key"))) {
+                    row.put("label", cache.getString("label"));
+                    row.put("icon", cache.getString("icon"));
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+            // A missing, stale or unreadable cache entry is rebuilt from the APK.
+        }
+        File temp = null;
+        try {
+            String label = app.labelRes == 0 && app.nonLocalizedLabel == null
+                    ? app.packageName : app.loadLabel(pm).toString();
+            row.put("label", label);
+            String image = app.icon == 0 ? "*" : icon(app.loadIcon(pm));
+            row.put("icon", image);
+            if (file == null) return;
+            JSONObject cache = new JSONObject().put("key", key).put("label", label).put("icon", image);
+            temp = File.createTempFile("icon-", ".tmp", file.getParentFile());
+            try (FileOutputStream out = new FileOutputStream(temp)) {
+                out.write(cache.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if (temp.renameTo(file)) temp = null;
+        } catch (Exception ignored) {
+            // Cache writes and broken app resources must not abort the rest of the list.
+        } finally {
+            if (temp != null) temp.delete();
+        }
     }
 
     private static void metadata(JSONObject row, PackageInfo pkg, ApplicationInfo app,

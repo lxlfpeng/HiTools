@@ -2,11 +2,17 @@ import { installAdb } from './adb'
 import { installSessions } from './sessions'
 import { installHashes } from './hashes'
 import { installDocuments } from './documents'
-import { app, BrowserWindow, ipcMain, Menu, MenuItem, nativeTheme, session } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, MenuItem, nativeTheme, protocol, session } from 'electron'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { settings } from '../shared/settings'
 
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'hitools-media',
+    privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true }
+  }
+])
 const mac = process.platform === 'darwin'
 const profile =
   app.commandLine.getSwitchValue('user-data-dir') || join(app.getPath('appData'), 'HiTools-Electron')
@@ -74,11 +80,13 @@ else {
     session.defaultSession.setPermissionCheckHandler(() => false)
     if (!devURL)
       session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+        // Preserve Chromium's own policy for its built-in PDF viewer.
+        if (details.resourceType !== 'mainFrame') return callback({})
         callback({
           responseHeaders: {
             ...details.responseHeaders,
             'Content-Security-Policy': [
-              "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-src 'none'; connect-src 'none'"
+              "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: hitools-media:; font-src 'self' data:; media-src hitools-media:; object-src 'none'; base-uri 'none'; frame-src hitools-media:; connect-src 'none'"
             ]
           }
         })

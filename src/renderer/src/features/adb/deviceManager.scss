@@ -1,0 +1,85 @@
+.shell.manager-shell {
+  display: block;
+}
+.adb .manager {
+  .device-toolbar {
+    .manager-connect {
+      display: flex;
+      gap: 6px;
+    }
+    input[aria-label='IP 地址'] {
+      width: 143px;
+    }
+    input[aria-label='端口'] {
+      width: 64px;
+    }
+    button.manager-text {
+      width: auto;
+      padding: 0 10px;
+      background: var(--files-hover);
+      &:enabled:hover {
+        background: var(--files-active);
+      }
+    }
+  }
+  .device-panes .device-list {
+    .luna-data-grid tr.luna-data-grid-selected {
+      background: var(--pressed);
+      color: var(--pressed-fg);
+    }
+    .device-placeholder {
+      top: 23px;
+    }
+  }
+  .manager-preview {
+    position: relative;
+    overflow: hidden;
+    background: var(--files-bg);
+    color: var(--hint);
+    border-top: 1px solid var(--luna-color-border);
+    .luna-image-viewer {
+      height: 100%;
+      width: 100%;
+      background: transparent;
+      border: none;
+    }
+  }
+  .manager-status {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-top: 1px solid var(--luna-color-border);
+    padding: 3px 9px;
+    font-size: 12px;
+    color: var(--hint);
+  }
+  .manager-pair {
+    display: grid;
+    gap: 14px;
+    .pair-address {
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 12px;
+    }
+    label {
+      display: grid;
+      gap: 6px;
+    }
+    input[type='password'] {
+      letter-spacing: 16px;
+      text-indent: 16px;
+      text-align: center;
+      height: 36px;
+      font-size: 20px;
+    }
+    p {
+      margin: 0;
+    }
+    button {
+      height: 29px;
+      background: var(--native-selection);
+      border-radius: 4px;
+      color: white;
+    }
+  }
+}

@@ -1,4 +1,14 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import systemTheme from 'licia/theme'
+import { useApp } from '../../store'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode
+} from 'react'
 import type { AdbAction, AdbResults } from '../../../../shared/adb'
 import { RefreshCw } from 'lucide-react'
 import { FlatDialog } from '../../components/FlatDialog'
@@ -18,18 +28,27 @@ export function useDevice() {
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [revision, refresh] = useState(0)
-  async function run<K extends AdbAction>(action: K, arg?: string, value?: string, reload = false) {
-    if (!active || busy) return
-    setBusy(true)
+  const feedback = useRef(0)
+  function clearFeedback() {
+    feedback.current++
     setMessage('')
     setError('')
+  }
+  async function run<K extends AdbAction>(action: K, arg?: string, value?: string, reload = false) {
+    return perform(() => bridge.run(serial, action, arg, value), reload, action !== 'appInfo')
+  }
+  async function perform<T>(task: () => Promise<T>, reload = false, notify = true) {
+    if (!active || busy) return
+    setBusy(true)
+    clearFeedback()
+    const token = feedback.current
     try {
-      const data = await bridge.run(serial, action, arg, value)
+      const data = await task()
       if (reload) refresh((n) => n + 1)
-      if (typeof data === 'string' && action !== 'appInfo') setMessage(data)
+      if (token === feedback.current && typeof data === 'string' && notify) setMessage(data)
       return data
     } catch (e) {
-      setError(reason(e))
+      if (token === feedback.current) setError(reason(e))
     } finally {
       setBusy(false)
     }
@@ -39,12 +58,13 @@ export function useDevice() {
     active,
     busy,
     run,
+    perform,
     error,
     message,
     revision,
+    clearFeedback,
     refresh: () => {
-      setMessage('')
-      setError('')
+      clearFeedback()
       refresh((n) => n + 1)
     }
   }
@@ -93,15 +113,17 @@ export function useRead<K extends AdbAction>(action: K, arg = '', interval = 0, 
 }
 export function Status({
   state,
-  children
+  children,
+  busyText = '正在执行…'
 }: {
+  busyText?: string
   state: ReturnType<typeof useDevice> & { reading?: boolean }
   children?: ReactNode
 }) {
   return (
     <div className="adb-status" role="status">
       <span className={state.error ? 'error' : ''} title={state.error}>
-        {state.error || (state.busy ? '正在执行…' : state.message || children)}
+        {state.error || (state.busy ? busyText : state.message || children)}
       </span>
       {state.reading && <span>正在读取…</span>}
     </div>
@@ -171,3 +193,16 @@ export function Filter({
   )
 }
 export const matches = (input: string, q: string) => input.toLowerCase().includes(q.trim().toLowerCase())
+
+function watchTheme(change: () => void) {
+  systemTheme.on('change', change)
+  return () => {
+    systemTheme.off('change', change)
+  }
+}
+
+export function useAdbTheme() {
+  const preference = useApp((state) => state.prefs.theme)
+  const system = useSyncExternalStore(watchTheme, systemTheme.get)
+  return preference === 'system' ? system : preference
+}

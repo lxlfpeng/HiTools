@@ -1,63 +1,125 @@
-import { useContext, useEffect, useRef, useState, useMemo } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { List, Plus, X } from 'lucide-react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { Unicode11Addon } from '@xterm/addon-unicode11'
+import { WebglAddon } from '@xterm/addon-webgl'
+import Palette from 'luna-command-palette/react'
+import 'luna-command-palette/css'
 import '@xterm/xterm/css/xterm.css'
-import { bridge, Filter, matches, Status, Target, useDevice } from './common'
+import { bridge, Target, useAdbTheme, reason } from './common'
+import { Menu, type Popup } from '../../components/widgets'
 import { useApp } from '../../store'
-import { parseLine } from './log'
+
+const shortcuts = [
+  ['内存信息', 'dumpsys meminfo'],
+  ['电池信息', 'dumpsys battery'],
+  ['系统属性', 'getprop'],
+  ['进程监控', 'top'],
+  ['应用列表', 'pm list packages'],
+  ['重启设备', 'reboot'],
+  ['重启至 Recovery', 'reboot recovery'],
+  ['重启至 Bootloader', 'reboot bootloader'],
+  ['启动 Shizuku', 'sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh'],
+  [
+    '授权 GKD',
+    'pm grant li.songe.gkd android.permission.WRITE_SECURE_SETTINGS; appops set li.songe.gkd ACCESS_RESTRICTED_SETTINGS allow'
+  ]
+]
 
 export function Shell() {
-  const { serial } = useContext(Target)
   const visible = useApp((s) => s.routes[s.cursor] === 'adb')
-  const [ids, setIds] = useState([1])
+  const [tabs, set] = useState([1])
   const [tab, choose] = useState(1)
   const next = useRef(2)
-
+  const [palette, show] = useState(false)
+  const { active } = useContext(Target)
+  useEffect(() => {
+    if (!active) show(false)
+  }, [active])
+  function add() {
+    const id = next.current++
+    set([...tabs, id])
+    choose(id)
+  }
+  function close(id: number) {
+    const rest = tabs.filter((t) => t !== id)
+    set(rest)
+    if (id === tab) choose(rest[Math.min(rest.length - 1, tabs.indexOf(id))] || 0)
+  }
   return (
-    <>
-      <div className="adb-bar">
-        {ids.map((id) => (
-          <button key={id} aria-pressed={id === tab} onClick={() => choose(id)}>
-            Shell {id}
-          </button>
-        ))}
-        <button
-          disabled={ids.length >= 6}
-          onClick={() => {
-            choose(next.current)
-            setIds([...ids, next.current++])
-          }}
-        >
-          ＋ 新建
-        </button>
-        <button
-          disabled={ids.length === 1}
-          onClick={() => {
-            const rest = ids.filter((i) => i !== tab)
-            setIds(rest)
-            choose(rest[0])
-          }}
-        >
-          关闭终端
+    <div className="device-panel device-shell">
+      <div className="device-toolbar">
+        <div className="shell-tabs">
+          {tabs.map((id) => (
+            <div key={id} className={tab === id ? 'active' : ''}>
+              <button aria-pressed={tab === id} onClick={() => choose(id)}>
+                终端 {id}
+              </button>
+              <button title={'关闭终端 ' + id} onClick={() => close(id)}>
+                <X />
+              </button>
+            </div>
+          ))}
+        </div>
+        <button title="新建终端" disabled={tabs.length >= 6} onClick={add}>
+          <Plus />
         </button>
         <span className="spacer" />
-        {serial}
+        <button
+          aria-label="快捷命令"
+          title="快捷命令（填入后按回车执行）"
+          disabled={!tab}
+          onClick={() => show(true)}
+        >
+          <List />
+        </button>
       </div>
-      {visible && ids.map((id) => <Console key={id} selected={id === tab} />)}
-    </>
+      {!tabs.length && (
+        <div className="adb-empty">
+          <button onClick={add}>
+            <Plus size={15} /> 新建终端
+          </button>
+        </div>
+      )}
+      {visible &&
+        tabs.map((id) => (
+          <Console key={id} selected={id === tab} palette={palette && active && id === tab} show={show} />
+        ))}
+    </div>
   )
 }
 
-function Console({ selected }: { selected: boolean }) {
-  const [revision, restart] = useState(0)
-  const { serial, active } = useContext(Target)
-  const ref = useRef<HTMLDivElement>(null)
-  const term = useRef<Terminal | null>(null)
-  const [ended, end] = useState(false)
-  // Console unmounts on leaving ADB. Start only a tab actually visited in this workspace session.
+function Console({
+  selected,
+  palette,
+  show
+}: {
+  selected: boolean
+  palette: boolean
+  show: (open: boolean) => void
+}) {
+  const { active, serial } = useContext(Target)
+  const theme = useAdbTheme()
   const [started, start] = useState(false)
+  const [ended, end] = useState(false)
+  const [revision, restart] = useState(0)
+  const [popup, menu] = useState<Popup>()
+  const [error, fail] = useState('')
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!error) return
+    const timer = setTimeout(() => fail(''), 3000)
+    return () => clearTimeout(timer)
+  }, [error])
+  function clipboardError(e: unknown) {
+    fail(reason(e))
+  }
+  const term = useRef<Terminal | null>(null)
   useEffect(() => {
     if (active && selected) start(true)
+    else menu(undefined)
   }, [active, selected])
   useEffect(() => {
     if (!started) return
@@ -65,23 +127,25 @@ function Console({ selected }: { selected: boolean }) {
     const view = ref.current!
     const id = crypto.randomUUID()
     const terminal = new Terminal({
+      allowProposedApi: true,
       fontSize: 14,
-      fontFamily: 'Menlo, Consolas, monospace',
+      fontFamily: 'SFMono-Regular, Menlo, Consolas, monospace',
       cursorBlink: true,
-      scrollback: 8000,
-      theme: { background: '#1d2126', foreground: '#e1e5ea' }
+      scrollback: 8000
     })
     term.current = terminal
     const fit = new FitAddon()
     terminal.loadAddon(fit)
+    terminal.loadAddon(new Unicode11Addon())
+    terminal.unicode.activeVersion = '11'
     terminal.open(view)
-    const observer = new ResizeObserver(() => {
-      if (view.clientWidth && view.clientHeight) {
-        fit.fit()
-        terminal.focus()
-      }
-    })
-    observer.observe(view)
+    try {
+      const gpu = new WebglAddon()
+      gpu.onContextLoss(() => gpu.dispose())
+      terminal.loadAddon(gpu)
+    } catch {
+      // xterm's DOM renderer remains available without GPU acceleration.
+    }
     const off = bridge.subscribe((data) => {
       if (data.id !== id) return
       if (data.text) terminal.write(data.text)
@@ -92,14 +156,23 @@ function Console({ selected }: { selected: boolean }) {
     })
     bridge.start(serial, 'shell', id)
     terminal.onData((text) => bridge.input(id, text))
+    terminal.onResize(({ cols, rows }) => bridge.resize(id, cols, rows))
+    const observer = new ResizeObserver(() => {
+      if (view.clientWidth && view.clientHeight) fit.fit()
+    })
+    observer.observe(view)
+    fit.fit()
+    bridge.resize(id, terminal.cols, terminal.rows)
     terminal.attachCustomKeyEventHandler((e) => {
-      if (
-        e.type === 'keydown' &&
-        (e.metaKey || (e.ctrlKey && e.shiftKey)) &&
-        e.key.toLowerCase() === 'c' &&
-        terminal.hasSelection()
-      ) {
-        void window.desktop.copyText(terminal.getSelection())
+      if (e.type !== 'keydown') return true
+      const key = e.key.toLowerCase()
+      if ((e.metaKey || (e.ctrlKey && e.shiftKey)) && key === 'c' && terminal.hasSelection()) {
+        void window.desktop.copyText(terminal.getSelection()).catch(clipboardError)
+        return false
+      }
+      if ((e.metaKey || e.ctrlKey) && key === 'p') {
+        e.preventDefault()
+        show(true)
         return false
       }
       return true
@@ -111,215 +184,82 @@ function Console({ selected }: { selected: boolean }) {
       terminal.dispose()
       term.current = null
     }
-  }, [serial, revision, started])
+  }, [serial, revision, started, show])
   useEffect(() => {
-    if (active && selected) term.current?.focus()
-  }, [selected, active])
+    const t = term.current
+    if (!t) return
+    const dark = theme === 'dark'
+    const foreground = dark ? '#eeeeee' : '#24272b'
+    t.options.theme = {
+      background: dark ? '#2b2d30' : '#f7f8fa',
+      foreground,
+      cursor: foreground,
+      selectionForeground: '#fff',
+      selectionBackground: '#4fb155'
+    }
+  }, [theme, revision, started])
+  useEffect(() => {
+    if (selected && active && !palette && !popup) term.current?.focus()
+  }, [selected, active, started, revision, palette, popup])
+  function context(e: React.MouseEvent) {
+    e.preventDefault()
+    const t = term.current
+    if (!t) return
+    menu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          title: '复制',
+          disabled: !t.hasSelection(),
+          run: () => window.desktop.copyText(t.getSelection()).catch(clipboardError)
+        },
+        {
+          title: '粘贴',
+          disabled: ended,
+          run: () =>
+            window.desktop
+              .pasteText()
+              .then((text) => t.paste(text))
+              .catch(clipboardError)
+        },
+        { title: '全选', run: () => t.selectAll() },
+        null,
+        { title: '重置', run: () => restart((n) => n + 1) },
+        { title: '清屏', run: () => t.clear() },
+        { title: '快捷命令', disabled: ended, run: () => show(true) }
+      ]
+    })
+  }
   return (
     <div hidden={!selected} className="adb-console">
-      <div className="adb-bar">
-        <button onClick={() => term.current?.clear()}>清屏</button>
-        <button onClick={() => restart((n) => n + 1)}>重新连接</button>
-        <button onClick={() => term.current?.selectAll()}>全选</button>
-        <button onClick={() => window.desktop.copyText(term.current?.getSelection() || '')}>复制</button>
-        <button
-          disabled={ended}
-          onClick={async () => {
-            term.current?.paste(await window.desktop.pasteText())
-            term.current?.focus()
-          }}
-        >
-          粘贴
+      <div className="adb-xterm" ref={ref} onContextMenu={context} />
+      {ended && (
+        <button className="shell-reconnect" onClick={() => restart((n) => n + 1)}>
+          重新连接
         </button>
-        <span className="spacer" />
-        <select
-          aria-label="快捷命令"
-          value=""
-          disabled={ended}
-          onChange={(e) => {
-            term.current?.paste(e.target.value)
-            term.current?.focus()
-          }}
-        >
-          <option value="">快捷命令</option>
-          <option value="dumpsys battery">电池信息</option>
-          <option value="dumpsys meminfo">内存信息</option>
-          <option value="getprop">系统属性</option>
-          <option value="top">进程监控</option>
-          <option value="pm list packages">应用列表</option>
-        </select>
-      </div>
-      <div className="adb-xterm" ref={ref} />
+      )}
+      {popup && createPortal(<Menu popup={popup} close={() => menu(undefined)} />, document.body)}
+      {error && (
+        <span role="alert" className="device-message error">
+          {error}
+        </span>
+      )}
+      {createPortal(
+        <Palette
+          visible={palette && !ended}
+          placeholder="输入命令"
+          shortcut=""
+          theme={theme}
+          onClose={() => show(false)}
+          commands={shortcuts.map(([title, command]) => ({
+            title: title + ' (' + command + ')',
+            // A remote shell can already have an unfinished line. Never submit it implicitly.
+            handler: () => term.current?.paste(command)
+          }))}
+        />,
+        document.body
+      )}
     </div>
-  )
-}
-
-const levels = 'VDIWEF'
-export function Logs() {
-  const s = useDevice()
-  const [filter, change] = useState('')
-  const [tag, setTag] = useState('')
-  const [level, setLevel] = useState('V')
-  const [wrap, setWrap] = useState(false)
-  const [compact, setCompact] = useState(false)
-  const [follow, setFollow] = useState(true)
-  const [paused, pause] = useState(false)
-  const nextId = useRef(0)
-  const tail = useRef<string[]>([])
-  const [ended, end] = useState(false)
-  const [rows, setRows] = useState<(ReturnType<typeof parseLine> & { pkg?: string })[]>([])
-  const [pkg, setPkg] = useState('')
-  const log = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!s.active || paused) return
-    // Keep the package seen at capture time. Never relabel older rows after PID reuse.
-    let owners: Map<string, string> | undefined
-    const firstId = nextId.current
-    let closed = false
-    let refreshTimer: number
-    const loadOwners = async () => {
-      const items = await bridge
-        .run(s.serial, 'processes')
-        .then((result) => result.rows)
-        .catch(() => [])
-      if (closed) return
-      const snapshot = new Map<string, string>()
-      for (const row of items) if (row.pkg) snapshot.set(String(row.pid), row.pkg)
-      if (!owners && nextId.current > firstId) {
-        // Logs can arrive before this connection's first process snapshot.
-        setRows((old) => old.map((row) => (row.id >= firstId ? { ...row, pkg: snapshot.get(row.pid) } : row)))
-      }
-      owners = snapshot
-      refreshTimer = window.setTimeout(loadOwners, 10000)
-    }
-    void loadOwners()
-    const id = crypto.randomUUID()
-    let buffer = ''
-    // logcat -T 300 repeats recent records on each connection. Match only the replay,
-    // counting equal lines separately so new duplicates from the live stream survive.
-    const replay = new Map<string, number>()
-    for (const raw of tail.current) replay.set(raw, (replay.get(raw) ?? 0) + 1)
-    let remaining = 300
-    end(false)
-    const flush = () => {
-      const lines = buffer.split(/\r?\n/)
-      buffer = lines.pop()!.slice(-65536)
-      if (!lines.length) return
-      const fresh = lines
-        .filter((raw) => {
-          if (remaining-- <= 0) return true
-          const count = replay.get(raw) ?? 0
-          if (!count) return true
-          replay.set(raw, count - 1)
-          return false
-        })
-        .slice(-5000)
-      if (!fresh.length) return
-      tail.current = tail.current.concat(fresh).slice(-300)
-      const batch = fresh.map((raw) => {
-        const row = parseLine(raw, nextId.current++)
-        return { ...row, pkg: owners?.get(row.pid) }
-      })
-      setRows((old) => old.concat(batch).slice(-5000))
-    }
-    const off = bridge.subscribe((data) => {
-      if (data.id !== id) return
-      buffer = (buffer + data.text).slice(-4000000)
-      if (data.ended) {
-        buffer += '\n'
-        flush()
-        end(true)
-      }
-    })
-    bridge.start(s.serial, 'logcat', id)
-    const timer = setInterval(flush, 200)
-    return () => {
-      closed = true
-      clearTimeout(refreshTimer)
-      clearInterval(timer)
-      off()
-      bridge.stop(id)
-    }
-  }, [s.active, s.serial, s.revision, paused])
-  const visible = useMemo(
-    () =>
-      rows.filter(
-        (r) =>
-          levels.indexOf(r.level) >= levels.indexOf(level) &&
-          matches(r.raw, filter) &&
-          matches(r.tag, tag) &&
-          matches(r.pkg || '', pkg)
-      ),
-    [rows, level, filter, tag, pkg]
-  )
-  useEffect(() => {
-    if (follow && log.current) log.current.scrollTop = log.current.scrollHeight
-  }, [visible, follow])
-  const text = () => visible.map((r) => r.raw).join('\n')
-  return (
-    <>
-      <div className="adb-bar">
-        <Filter value={filter} set={change} />
-        <Filter value={tag} set={setTag} placeholder="标签" />
-        <Filter value={pkg} set={setPkg} placeholder="包名" />
-        <select aria-label="最低日志级别" value={level} onChange={(e) => setLevel(e.target.value)}>
-          {['Verbose', 'Debug', 'Info', 'Warning', 'Error', 'Fatal'].map((l) => (
-            <option key={l} value={l[0]}>
-              {l}
-            </option>
-          ))}
-        </select>
-        <button onClick={() => pause(!paused)}>{paused ? '继续' : '暂停'}</button>
-        <button
-          onClick={() => {
-            pause(false)
-            s.refresh()
-          }}
-        >
-          重连
-        </button>
-      </div>
-      <div className="adb-bar">
-        <label>
-          <input type="checkbox" checked={wrap} onChange={(e) => setWrap(e.target.checked)} />
-          自动换行
-        </label>
-        <label>
-          <input type="checkbox" checked={compact} onChange={(e) => setCompact(e.target.checked)} />
-          紧凑
-        </label>
-        <label>
-          <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
-          跟随
-        </label>
-        <span className="spacer" />
-        <button onClick={() => window.desktop.copyText(text())}>复制</button>
-        <button onClick={() => window.desktop.saveText(text(), 'logcat.txt')}>保存</button>
-        <button onClick={() => setRows([])}>清屏</button>
-        <button
-          disabled={s.busy}
-          onClick={async () => {
-            if (await s.run('clearLogs')) {
-              tail.current = []
-              setRows([])
-              s.refresh()
-            }
-          }}
-        >
-          清空设备日志
-        </button>
-      </div>
-      <div className="adb-scroll adb-log" ref={log} style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre' }}>
-        {visible.map((row) => (
-          <div key={row.id} data-level={row.level}>
-            {compact ? row.short : row.raw}
-          </div>
-        ))}
-      </div>
-      <Status state={s}>
-        {ended ? '日志流已断开' : paused ? '已暂停' : '实时日志'}　{visible.length} / {rows.length}{' '}
-        行　最多保留 5000 行
-      </Status>
-    </>
   )
 }

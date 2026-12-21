@@ -1,0 +1,193 @@
+.adb .device-shell {
+  background: #f7f8fa;
+  [data-theme='dark'] & {
+    background: #2b2d30;
+  }
+  .device-toolbar {
+    background: var(--files-bg);
+    padding-left: 0;
+    .shell-tabs {
+      display: flex;
+      overflow-x: auto;
+      scrollbar-width: none;
+      height: 100%;
+      > div {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        border-right: 1px solid var(--luna-color-border);
+        padding: 0 4px 0 10px;
+        &.active {
+          color: var(--luna-color-primary);
+          box-shadow: inset 0 -2px currentColor;
+        }
+        &:hover {
+          background: var(--files-hover);
+        }
+        button:first-child {
+          width: auto;
+          background: none;
+        }
+        button:last-child {
+          width: 18px;
+          height: 18px;
+          svg {
+            width: 13px;
+            height: 13px;
+          }
+        }
+      }
+    }
+  }
+  .adb-xterm {
+    flex: 1;
+    min-height: 0;
+    padding: 4px 0 0 4px;
+  }
+  .xterm {
+    height: 100%;
+    user-select: text;
+  }
+  .shell-reconnect {
+    position: absolute;
+    top: 40px;
+    right: 14px;
+    padding: 5px 9px;
+    background: var(--files-active);
+    border-radius: 4px;
+  }
+}
+.luna-command-palette {
+  z-index: 1000;
+}
+.adb .device-logs {
+  .device-toolbar {
+    select {
+      padding: 0 3px;
+    }
+    .adb-filter {
+      min-width: 56px;
+    }
+  }
+  .adb-log {
+    flex: 1;
+    min-height: 0;
+    border: 0;
+    line-height: 19px;
+    .luna-virtual-list {
+      overflow-anchor: none;
+    }
+    // Use identical widths for Luna's measurement layer and the visible rows.
+    .luna-virtual-list-items,
+    .luna-virtual-list-fake-items {
+      width: max-content;
+      min-width: 100%;
+    }
+    .luna-logcat-entry {
+      padding: 1px 8px;
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 12px;
+      white-space: normal;
+      &:hover {
+        background: var(--files-hover);
+      }
+    }
+    .luna-logcat-date,
+    .luna-logcat-pid {
+      color: var(--hint);
+      margin: 0;
+      flex: none;
+    }
+    .luna-logcat-tag,
+    .luna-logcat-package {
+      flex: 0 0 clamp(80px, 12cqw, 155px);
+    }
+    .luna-logcat-pid {
+      width: 11ch;
+    }
+    .luna-logcat-priority {
+      color: #fff;
+      background: #636d7b;
+      flex: 0 0 17px;
+      font-weight: 600;
+      border-radius: 3px;
+      text-align: center;
+      padding: 0;
+      margin: 1px 0;
+      line-height: 17px;
+    }
+    .luna-logcat-message {
+      flex: 1 0 auto;
+      white-space: pre;
+      tab-size: 4;
+    }
+    &.luna-logcat-wrap-long-lines {
+      .luna-virtual-list-items,
+      .luna-virtual-list-fake-items {
+        width: 100%;
+      }
+      .luna-logcat-message {
+        min-width: 0;
+        flex: 1 1 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        word-break: break-all;
+      }
+    }
+    .luna-logcat-I .luna-logcat-priority {
+      background: #2469be;
+    }
+    .luna-logcat-D .luna-logcat-priority {
+      background: #237c49;
+    }
+    .luna-logcat-W .luna-logcat-priority {
+      background: #a85a00;
+    }
+    .luna-logcat-E .luna-logcat-priority {
+      background: #c23438;
+    }
+    .luna-logcat-W .luna-logcat-message {
+      color: #905000;
+    }
+    .luna-logcat-E .luna-logcat-message {
+      color: #bd252d;
+    }
+    &.luna-logcat-theme-dark {
+      .luna-logcat-W .luna-logcat-message {
+        color: #ffc067;
+      }
+      .luna-logcat-E .luna-logcat-message {
+        color: #ff868b;
+      }
+    }
+    &.luna-logcat-theme-light .luna-logcat-tag {
+      filter: brightness(0.72);
+    }
+  }
+  @container (width < 740px) {
+    &[data-compact='false'] .adb-log.luna-logcat-wrap-long-lines {
+      .luna-logcat-entry {
+        flex-wrap: wrap;
+        gap: 0 6px;
+      }
+      .luna-logcat-message {
+        flex-basis: 100%;
+      }
+      .luna-logcat-tag,
+      .luna-logcat-package {
+        flex: 1 1 0;
+      }
+    }
+  }
+  .log-status {
+    display: flex;
+    gap: 10px;
+    flex: none;
+    padding: 3px 8px;
+    border-top: 1px solid var(--luna-color-border);
+    color: var(--hint);
+    font-size: 12px;
+  }
+}

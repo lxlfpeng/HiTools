@@ -1,68 +1,51 @@
-import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
-import { basename, join, dirname, posix } from 'node:path'
+import { app, clipboard, ClipboardItem, dialog, ipcMain, type BrowserWindow } from 'electron'
+import { basename, join, posix } from 'node:path'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { constants, copyFile, link, lstat, rename, rm } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
-import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import {
+  cleanFiles,
+  clearTransfers,
+  fileTransfers,
+  fileVersionGuard,
+  listFiles,
+  revealDownload,
+  sourceVersion,
+  transferHistory
+} from './files'
+import { applyPackageAction, clearCachedUsage, runPackageBatch } from './packageActions'
+import { packageService } from './apps'
+import { closeMedia, installMedia, mediaUrl } from './media'
+import { cliStream, deviceShell, verifiedStream, type Stream } from './streams'
+import { createDeviceManager, deviceInfo, wirelessMode } from './deviceManager'
+import { openAdbCli, rootMode } from './overview'
 import { atomicWrite } from '../atomic'
 import {
   child,
   devices,
-  directoryCommand,
-  entries,
   overview,
   overviewCommand,
   packageId,
   processes,
   quote,
-  remotePath
+  remotePath,
+  topCommand
 } from './protocol'
 import { client, defaultAdb, isPng, run } from './client'
-import type { AdbAction, AdbResults, StreamKind } from '../../shared/adb'
+import type {
+  AdbAction,
+  AdbResults,
+  Device,
+  LogcatEntry,
+  Package,
+  PackageAction,
+  StreamKind
+} from '../../shared/adb'
 
-const appCommands = {
-  stop: 'am force-stop',
-  enable: 'pm enable',
-  disable: 'pm disable-user',
-  clear: 'pm clear',
-  uninstall: 'pm uninstall'
-}
 function tcp(port: string) {
   if (!/^\d{1,5}$/.test(port) || +port > 65535 || +port === 0) throw Error('端口范围为 1–65535')
   return 'tcp:' + port
 }
 function assertPackage(name: string) {
   if (!packageId.test(name)) throw Error('无效的包名')
-}
-
-async function downloadVersion(path: string) {
-  try {
-    const stat = await lstat(path, { bigint: true })
-    if (!stat.isFile()) throw Error('请选择普通文件')
-    return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw error
-  }
-}
-
-async function commitDownload(temp: string, dest: string, version?: string) {
-  const conflict = '目标文件已变化，请重新选择保存位置'
-  if (version !== undefined) {
-    if ((await downloadVersion(dest)) !== version) throw Error(conflict)
-    await rename(temp, dest)
-    return
-  }
-  // Publish a new file exclusively, even if another writer finishes during the pull.
-  try {
-    await link(temp, dest)
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'EEXIST') throw Error(conflict)
-    if (code !== 'ENOTSUP' && code !== 'EPERM' && code !== 'ENOSYS') throw error
-    // Some removable volumes do not support hard links.
-    await copyFile(temp, dest, constants.COPYFILE_EXCL)
-  }
 }
 
 export function installAdb(getWindow: () => BrowserWindow | null) {
@@ -72,28 +55,135 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     const saved = readFileSync(config, 'utf8').trim()
     if (/^adb(\.exe)?$/i.test(basename(saved))) path = saved
   } catch {}
+  let manager: BrowserWindow | null = null
   let scanGeneration = 0
-  let states = new Map<string, string>()
-  const streams = new Map<string, ChildProcessWithoutNullStreams>()
+  let serverGeneration = 0
+  let sessionId = 0
+  const states = new Map<
+    string,
+    Device & { hardware?: string; packageRevision?: number; clearedUsage?: Set<string> }
+  >()
+  const services = new Map<string, ReturnType<typeof packageService>>()
+  const dex = join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'build/apps.dex')
+  const inventories = new Map<string, { user: string; packages: Map<string, Package> }>()
+  function closePackages(serial: string) {
+    services.get(serial)?.close()
+    services.delete(serial)
+    inventories.delete(serial)
+  }
+  function cachedPackages(serial: string, user: string) {
+    const inventory = inventories.get(serial)
+    return inventory?.user === user ? inventory.packages : undefined
+  }
+  const streams = new Map<string, Stream & { serial: string }>()
+  function forget(serial: string) {
+    states.delete(serial)
+    clearTransfers(serial)
+    closePackages(serial)
+    closeMedia(undefined, serial)
+    for (const [id, stream] of streams) if (stream.serial === serial) stop(id)
+  }
+  function updateDevices(list: Device[]) {
+    const next = new Map(list.map((d) => [d.serial, d]))
+    for (const [id, prev] of states) {
+      const device = next.get(id)
+      // Preserve the session object only while this exact connection stays online.
+      if (
+        prev.state !== 'device' ||
+        device?.state !== 'device' ||
+        prev.transportId !== device.transportId ||
+        prev.model !== device.model
+      )
+        forget(id)
+    }
+    for (const device of list) {
+      if (device.state === 'device') device.sessionId = states.get(device.serial)?.sessionId ?? ++sessionId
+      if (!states.has(device.serial)) states.set(device.serial, { ...device })
+    }
+  }
   function stop(id: string) {
     const proc = streams.get(id)
     streams.delete(id)
     proc?.kill()
   }
   function reset() {
+    serverGeneration++
     scanGeneration++
+    for (const serial of services.keys()) closePackages(serial)
     states.clear()
+    clearTransfers()
+    closeMedia()
     for (const id of streams.keys()) stop(id)
   }
+  installMedia((serial) => states.get(serial)?.state === 'device')
+  app.on('will-quit', cleanFiles)
   app.on('before-quit', reset)
   app.on('browser-window-created', (_, win) => {
-    win.on('closed', reset)
-    win.webContents.on('did-start-loading', reset)
-    win.webContents.on('render-process-gone', reset)
+    // Closing the auxiliary manager must not reset the main window's ADB sessions.
+    const resetOwner = () => {
+      if (win !== getWindow()) return
+      manager?.destroy()
+      reset()
+    }
+    win.on('closed', resetOwner)
+    win.webContents.on('did-start-navigation', (event) => {
+      if (event.isMainFrame && !event.isSameDocument) resetOwner()
+    })
+    win.webContents.on('render-process-gone', resetOwner)
   })
-  function target(serial: string) {
-    if (states.get(serial) !== 'device') throw Error('设备未连接，请刷新设备列表')
-    return client(path, serial)
+  function target(serial: string, batch = false) {
+    const session = states.get(serial)
+    if (session?.state !== 'device') throw Error('设备未连接，请刷新设备列表')
+    if (batch && !session.transportId && /:\d+$|_adb-tls-connect\._tcp/.test(serial))
+      throw Error('无线设备缺少连接标识，请升级 ADB 或改用 USB 后重试')
+    const current = () => states.get(serial) === session
+    return client(path, serial, session.transportId, current, session, () => {
+      if (current()) forget(serial)
+    })
+  }
+
+  function serviceFor(serial: string, adb: ReturnType<typeof client>) {
+    // An old user/path lookup may finish after reload or reconnect. Never let
+    // that request install a service bound to the previous transport.
+    if (!adb.isCurrent()) throw Error('设备连接已变化，请重新选择设备')
+    let service = services.get(serial)
+    if (!service) {
+      service = packageService(adb, dex)
+      services.set(serial, service)
+    }
+    return service
+  }
+
+  async function readPackage(adb: ReturnType<typeof client>, serial: string, user: string, pkg: string) {
+    const service = serviceFor(serial, adb)
+    const cached = cachedPackages(serial, user)
+    const rows = await service.read(pkg, user, cached ?? new Map())
+    await adb.checkUser(user)
+    if (services.get(serial) !== service) throw Error('设备连接已变化')
+    const row = rows.find((a) => a.id === pkg)
+    if (row) cached?.set(pkg, row)
+    else cached?.delete(pkg)
+    return row ?? null
+  }
+
+  async function exportApk(
+    win: BrowserWindow,
+    adb: ReturnType<typeof client>,
+    transfers: ReturnType<typeof fileTransfers>,
+    serial: string,
+    user: string,
+    pkg: string,
+    folder?: string
+  ) {
+    // Resolve the path before reading metadata. The transfer rechecks it before and after pull.
+    assertPackage(pkg)
+    await adb.checkUser(user)
+    const remote = await adb.apk(pkg, user)
+    const info = await readPackage(adb, serial, user, pkg)
+    // The inventory has already changed, even if the picker is subsequently cancelled.
+    if (!win.isDestroyed()) win.webContents.send('adb:package-update', { serial, user, id: pkg, app: info })
+    if (!info) throw Error('未找到应用，请刷新列表后重试')
+    return transfers.exportApk(remote, info, user, folder)
   }
 
   async function request(
@@ -101,10 +191,47 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     serial: string,
     action: AdbAction,
     arg = '',
-    value = ''
+    value = '',
+    { dropped, listedVersion }: { dropped?: string[]; listedVersion?: string } = {}
   ): Promise<AdbResults[AdbAction]> {
     if (typeof arg !== 'string' || typeof value !== 'string' || typeof serial !== 'string')
       throw Error('参数无效')
+    if (action === 'openAdbCli') return openAdbCli(path)
+    if (action === 'restartAdb') {
+      const current = path
+      const answer = await dialog.showMessageBox(win, {
+        type: 'warning',
+        message: '重启本机 ADB 服务？',
+        detail: '所有设备的调试连接、终端和端口映射都会中断。无线设备可能需要重新连接。',
+        buttons: ['重启 ADB', '取消'],
+        cancelId: 1,
+        defaultId: 1
+      })
+      if (answer.response !== 0) return ''
+      if (current !== path) throw Error('ADB 已切换，请重试')
+      await run(current, ['kill-server'])
+      reset()
+      await run(current, ['start-server'])
+      return '本机 ADB 服务已重启'
+    }
+    if (action === 'openManager') {
+      if (!manager) {
+        manager = createDeviceManager(win)
+        manager.once('closed', () => {
+          manager = null
+          if (!win.isDestroyed()) win.webContents.send('adb:manager', { kind: 'closed' })
+        })
+      } else {
+        if (manager.isMinimized()) manager.restore()
+        manager.show()
+        manager.focus()
+      }
+      return
+    }
+    if (action === 'refreshManager') {
+      getWindow()?.webContents.send('adb:manager', { kind: 'refresh' })
+      return
+    }
     if (action === 'choose') {
       let next = defaultAdb()
       if (arg !== 'auto') {
@@ -126,10 +253,21 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     if (action === 'devices') {
       const generation = ++scanGeneration
       const current = path
-      const list = devices((await run(current, ['devices', '-l'])).toString())
+      const list = devices(
+        (
+          await run(current, ['devices', '-l']).catch((error) => {
+            if (generation === scanGeneration) {
+              updateDevices([])
+              manager?.webContents.send('adb:device-list', { devices: [], error: String(error) })
+            }
+            throw error
+          })
+        ).toString()
+      )
       if (current !== path) throw Error('ADB 已切换')
       if (generation !== scanGeneration) throw Error('设备列表请求已过期')
-      states = new Map(list.map((device) => [device.serial, device.state]))
+      updateDevices(list)
+      manager?.webContents.send('adb:device-list', { devices: list })
       return { path, devices: list }
     }
     if (action === 'connect') {
@@ -147,9 +285,21 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     }
     if (action === 'disconnect') {
       if (!states.has(serial) || !/:\d+$|_adb-tls-connect\._tcp/.test(serial)) throw Error('请选择无线设备')
-      return (await run(path, ['disconnect', serial])).toString().trim()
+      if (states.get(serial)?.state === 'device') await target(serial).verifyTarget()
+      const response = (await run(path, ['disconnect', serial])).toString().trim()
+      forget(serial)
+      return response
     }
-    const adb = target(serial)
+    if (action === 'revealDownload') return revealDownload(serial, arg)
+    if (action === 'closeMedia') {
+      closeMedia(arg)
+      return ''
+    }
+    const session = states.get(serial)
+    const adb = target(serial, action === 'install')
+    // Transport IDs can be reused before the next device scan. Local-only
+    // operations need no probe. Key and font commands verify in mutationShell.
+    if (!['transfers', 'savePng', 'copyPng', 'key', 'font'].includes(action)) await adb.verifyTarget()
     async function confirm(message: string, user?: string) {
       const answer = await dialog.showMessageBox(win, {
         type: 'warning',
@@ -159,43 +309,77 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
         cancelId: 1,
         defaultId: 1
       })
-      return answer.response === 0 && states.get(serial) === 'device'
+      return answer.response === 0 && states.get(serial) === session
     }
-    async function download(remote: string, name: string) {
-      const choice = await dialog.showSaveDialog(win, { defaultPath: basename(name) })
-      if (choice.canceled) return ''
-      const version = await downloadVersion(choice.filePath)
-      const temp = join(dirname(choice.filePath), '.hitools-' + randomUUID() + '.tmp')
-      try {
-        await adb.text(['pull', remote, temp], 300000)
-        await commitDownload(temp, choice.filePath, version)
-        return '已保存 ' + basename(choice.filePath)
-      } finally {
-        await rm(temp, { force: true, recursive: true })
+    const transfers = fileTransfers(win, serial, adb, confirm)
+    async function processList(user: string, monitor = false) {
+      const owners = adb.shell('pm list packages -U --user ' + user).catch(() => '')
+      if (monitor) {
+        const output = await adb.shell(topCommand).catch(() => '')
+        const rows = processes(output, await owners, user, true)
+        if (rows.length) return rows
       }
-    }
-    async function processList(user: string) {
-      const [ps, packages] = await Promise.all([
-        adb.shell('ps -A -o PID,UID,USER,RSS,TIME,NAME'),
-        // Keep ps available on systems without -U. Unverified rows have no package actions.
-        adb.shell('pm list packages -U --user ' + user).catch(() => '')
-      ])
-      return processes(ps, packages, user)
+      // Logs and force-stop checks only need a lightweight, UID-bearing snapshot.
+      const ps = await adb.shell('ps -A -o PID,UID,USER,RSS,TIME,NAME').catch((error) => {
+        if (!monitor) throw error
+        return ''
+      })
+      const rows = processes(ps, await owners, user)
+      if (!monitor) return rows
+      const legacy = processes(await adb.shell('top -n 1').catch(() => ''), await owners, user, true)
+      if (!rows.length && !legacy.length) throw Error('无法读取设备进程列表')
+      if (!rows.length) return legacy
+      const usage = new Map(legacy.map((row) => [row.pid, row]))
+      for (const row of rows) {
+        const sample = usage.get(row.pid)
+        if (sample?.name === row.name) row.cpu = sample.cpu
+      }
+      return rows
     }
     switch (action) {
+      case 'selectDevice': {
+        const owner = getWindow()
+        if (!owner) throw Error('主窗口已关闭')
+        owner.webContents.send('adb:manager', { kind: 'select', serial })
+        if (owner.isMinimized()) owner.restore()
+        owner.show()
+        owner.focus()
+        return
+      }
+      case 'deviceInfo':
+        return deviceInfo(adb)
+      case 'wirelessMode': {
+        if (/^emulator-|:|_adb-tls-connect\._tcp/.test(serial)) throw Error('请选择通过 USB 连接的设备')
+        const generation = serverGeneration
+        return wirelessMode(
+          adb,
+          path,
+          confirm,
+          () => generation === serverGeneration,
+          () => !win.isDestroyed()
+        )
+      }
+      case 'rootMode': {
+        const original = path
+        const result = await rootMode(adb, async (message) => (await confirm(message)) && original === path)
+        if (result) closePackages(serial)
+        return result
+      }
       case 'overview':
         return overview(await adb.shell(overviewCommand))
       case 'key':
-        if (!['3', '4', '24', '25', '26', '187'].includes(arg)) throw Error('不支持的按键')
-        return adb.shell('input keyevent ' + arg)
+        if (!['3', '4', '19', '20', '21', '22', '23', '24', '25', '26', '187'].includes(arg))
+          throw Error('不支持的按键')
+        return adb.mutationShell('input keyevent ' + arg)
       case 'font': {
         const scale = Number(arg)
         if (!/^\d+(?:\.\d+)?$/.test(arg) || scale < 0.5 || scale > 2) throw Error('缩放范围为 0.5–2')
-        return adb.shell('settings put system font_scale ' + scale)
+        return adb.mutationShell('settings put system font_scale ' + scale)
       }
       case 'ports': {
+        if (arg && arg !== 'forward' && arg !== 'reverse') throw Error('无效方向')
         const rows = await Promise.all(
-          ['forward', 'reverse'].map(async (direction) => {
+          (arg ? [arg] : ['forward', 'reverse']).map(async (direction) => {
             const list = await adb.text([direction, '--list'])
             return list.split(/\r?\n/).flatMap((line) => {
               const [id, a, b] = line.split(/\s+/)
@@ -218,80 +402,158 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
           ...(action === 'mapPort' ? ['--no-rebind', tcp(from), tcp(to)] : ['--remove', tcp(from)])
         ])
       }
+      case 'transfers':
+        return transferHistory(serial)
       case 'files':
-        return entries((await adb.bin(['shell', '-T', directoryCommand(arg)])).toString())
+        return listFiles(adb, arg)
       case 'mkdir':
-        return adb.shell('mkdir ' + quote(child(arg, value)))
+        return adb.mutateFile(arg, 'mkdir ' + quote(child(arg, value)))
       case 'rename': {
-        const dest = quote(child(posix.dirname(remotePath(arg)), value))
-        return adb.shell(
-          'if [ -e ' +
-            dest +
-            ' ] || [ -L ' +
-            dest +
-            ' ]; then echo 文件已存在; exit 1; fi; mv ' +
-            quote(remotePath(arg)) +
-            ' ' +
-            dest
+        const path = remotePath(arg)
+        const source = quote(path)
+        const dest = quote(child(posix.dirname(path), value))
+        // mv -n can exit successfully without moving anything. -T prevents moving into a new directory.
+        return adb.mutateFile(
+          path,
+          `if [ -e ${dest} ] || [ -L ${dest} ]; then echo 文件已存在; exit 1; fi; ` +
+            fileVersionGuard(path, listedVersion) +
+            `mv -T -n ${source} ${dest} && ` +
+            `{ if [ -e ${source} ] || [ -L ${source} ]; then echo 文件已存在，请刷新后重试; exit 1; fi; }`
         )
       }
-      case 'delete': {
-        const file = remotePath(arg)
-        if (!(await confirm('永久删除 ' + file + ' 及其全部内容？'))) return ''
-        return adb.shell('rm -r ' + quote(file))
+      case 'delete':
+        return transfers.remove(remotePath(arg), value)
+      case 'preview': {
+        const path = remotePath(arg)
+        const before = await sourceVersion(adb, path, listedVersion)
+        const result = await adb.preview(path)
+        await sourceVersion(adb, path, before)
+        await adb.verifyTarget()
+        return result
       }
-      case 'preview':
-        return adb.preview(quote(remotePath(arg)))
+      case 'media':
+        return mediaUrl(adb, serial, remotePath(arg), listedVersion)
+      case 'openFile':
+        return transfers.open(remotePath(arg), value === '' ? undefined : Number(value), listedVersion)
+      case 'pullFolder':
+        return transfers.folder(remotePath(arg), listedVersion)
       case 'pull':
-        return download(remotePath(arg), posix.basename(arg))
-      case 'push':
-      case 'install': {
-        const install = action === 'install'
-        if (install) await adb.checkUser(value)
-        const pick = await dialog.showOpenDialog(win, {
-          properties: ['openFile'],
-          title: install ? '安装 APK' : '上传文件',
-          filters: install ? [{ name: 'APK', extensions: ['apk'] }] : undefined
-        })
-        if (pick.canceled) return ''
-        const file = pick.filePaths[0]
-        if (install) {
-          await adb.checkUser(value)
-          const result = await adb.text(['install', '-r', '--user', value, file], 180000)
-          if (!result.includes('Success')) throw Error(result)
-          return '安装成功'
-        }
-        const dest = child(arg, basename(file))
-        return adb.upload(file, dest, () => confirm('覆盖 ' + dest + '？'))
-      }
-      case 'apps': {
-        const user = await adb.currentUser()
-        const rows = await adb.apps(
-          join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'build/apps.dex'),
-          arg === 'all',
-          user
+        return transfers.download(
+          remotePath(arg),
+          posix.basename(arg),
+          value === '' ? undefined : Number(value),
+          listedVersion
         )
-        await adb.checkUser(user)
+      case 'push': {
+        const files =
+          dropped ??
+          (
+            await dialog.showOpenDialog(win, {
+              properties: [
+                'openFile',
+                'multiSelections',
+                ...(process.platform === 'darwin' ? ['openDirectory' as const] : [])
+              ],
+              title: '上传文件或文件夹'
+            })
+          ).filePaths
+        return files.length ? transfers.upload(arg, files) : ''
+      }
+      case 'install': {
+        await adb.checkUser(value)
+        const files =
+          dropped ??
+          (
+            await dialog.showOpenDialog(win, {
+              properties: ['openFile', 'multiSelections'],
+              title: '安装 APK',
+              filters: [{ name: 'APK', extensions: ['apk'] }]
+            })
+          ).filePaths
+        if (!files.length) return ''
+        if (!files.every((file) => /\.apk$/i.test(file))) throw Error('请选择 APK 文件')
+        const completed: string[] = []
+        const failures: string[] = []
+        for (const [i, file] of files.entries()) {
+          try {
+            await adb.checkUser(value)
+            if (win.isDestroyed()) throw Error('窗口已关闭')
+          } catch (e) {
+            failures.push(
+              '已中止剩余 ' + (files.length - i) + ' 项安装。' + (e instanceof Error ? e.message : String(e))
+            )
+            break
+          }
+          win.webContents.send('adb:package-progress', {
+            serial,
+            user: value,
+            operation: '安装',
+            name: basename(file),
+            index: i + 1,
+            total: files.length
+          })
+          try {
+            const result = await adb.text(['install', '-r', '--user', value, file], 180000)
+            if (!result.includes('Success')) throw Error(result || '安装失败')
+            completed.push(basename(file))
+          } catch (e) {
+            failures.push(basename(file) + ' ' + String(e))
+          }
+        }
+        const summary = '已安装 ' + completed.length + ' / ' + files.length + ' 个应用'
+        if (failures.length) return { summary, completed, failures }
+        return files.length === 1 ? '安装成功' : summary
+      }
+      case 'appUser':
+        return adb.currentUser()
+      case 'app':
+        assertPackage(arg)
+        await adb.checkUser(value)
+        return readPackage(adb, serial, value, arg)
+      case 'processApps':
+      case 'apps': {
+        const service = serviceFor(serial, adb)
+        const user = await adb.currentUser()
+        const cached = cachedPackages(serial, user) ?? new Map<string, Package>()
+        const rows = await service.read(
+          action === 'processApps' || arg === 'all' ? 'all' : 'user',
+          user,
+          cached,
+          value
+            ? (batch) => {
+                if (!win.isDestroyed())
+                  win.webContents.send('adb:apps-batch', { serial, user, requestId: value, rows: batch })
+              }
+            : undefined
+        )
+        if ((await adb.currentUser()) !== user) throw Error('Android 用户已切换，请刷新列表后重试')
+        if (services.get(serial) !== service) throw Error('设备连接已变化')
+        // A process refresh must not replace the inventory bound to a confirmed batch.
+        if (action === 'processApps') {
+          const current = cachedPackages(serial, user)
+          if (current) {
+            for (const row of rows) if (row.system && !current.has(row.id)) current.set(row.id, row)
+            return { user, rows }
+          }
+        }
+        const packages = new Map(rows.map((row) => [row.id, row]))
+        // A user-only scan cannot tell us which system packages have disappeared.
+        if (action === 'apps' && arg !== 'all') {
+          for (const [id, row] of cached) if (row.system && !packages.has(id)) packages.set(id, row)
+        }
+        if (session && action === 'apps') session.packageRevision = (session.packageRevision ?? 0) + 1
+        inventories.set(serial, { user, packages })
         return { user, rows }
       }
       case 'appInfo':
         assertPackage(arg)
         return adb.shell('dumpsys package ' + arg, 45000)
       case 'exportApk':
-        assertPackage(arg)
-        await adb.checkUser(value)
-        return download(await adb.apk(arg, value), arg + '.apk')
+        return exportApk(win, adb, transfers, serial, value, arg)
       case 'launch': {
         assertPackage(arg)
         await adb.checkUser(value)
-        const intent =
-          '--user ' + value + ' -a android.intent.action.MAIN -c android.intent.category.LAUNCHER'
-        const output = await adb.shell('cmd package resolve-activity --brief ' + intent + ' -p ' + arg)
-        const component = output.split(/\r?\n/).find((line) => line.startsWith(arg + '/'))
-        if (!component) throw Error('此应用没有可启动的桌面入口')
-        await adb.checkUser(value)
-        await adb.shell('am start ' + intent + ' -n ' + quote(component))
-        return '已启动 ' + arg
+        return applyPackageAction(adb, action, value, arg)
       }
       case 'stopProcess':
       case 'stop':
@@ -317,28 +579,48 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
           enable: ''
         }[command]
         if (warning) {
-          if (!(await confirm(warning + ' ' + pkg + '？', user))) return ''
+          const system = cachedPackages(serial, user)?.get(pkg)?.system
+          if (
+            !(await confirm(
+              warning + ' ' + pkg + '？' + (system ? '这是系统应用，操作可能影响设备正常运行。' : ''),
+              user
+            ))
+          )
+            return ''
           if (action === 'stopProcess' && (await processOwner()) !== pkg)
             throw Error('进程归属已变化，请刷新进程列表')
           await adb.checkUser(user)
         }
-        const output = await adb.shell(appCommands[command] + ' --user ' + user + ' ' + pkg, 45000)
-        if (/Failure|Exception|Error:|No activities found|aborted|Failed/i.test(output))
-          throw Error(output.slice(0, 500))
-        return '操作成功'
+        const result = await applyPackageAction(adb, command, user, pkg)
+        if (command === 'clear' && states.get(serial) === session)
+          clearCachedUsage(cachedPackages(serial, user), pkg)
+        return result
       }
       case 'processes': {
         const user = await adb.currentUser()
-        return { user, rows: await processList(user) }
+        return {
+          user,
+          rows: await processList(user, arg === 'top'),
+          packageRevision: session?.packageRevision ?? 0
+        }
       }
       case 'sample':
         return adb.sample()
       case 'layout':
+        return adb.layout(dex)
       case 'screenshot':
-        return adb.capture(action === 'layout')
+        return adb.capture(arg === 'layout')
+      case 'copyPng':
       case 'savePng': {
         const bytes = Buffer.from(arg.replace(/^data:image\/png;base64,/, ''), 'base64')
         if (!isPng(bytes)) throw Error('无效的截图')
+        if (action === 'copyPng') {
+          if (!win.isFocused()) throw Error('请在当前窗口复制截图')
+          await clipboard.write([
+            new ClipboardItem({ 'image/png': new Blob([bytes], { type: 'image/png' }) })
+          ])
+          return '截图已复制'
+        }
         const pick = await dialog.showSaveDialog(win, {
           defaultPath: 'HiTools-' + Date.now() + '.png',
           filters: [{ name: 'PNG', extensions: ['png'] }]
@@ -349,7 +631,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       }
       case 'clearLogs':
         if (!(await confirm('清空设备日志缓冲区？'))) return ''
-        await adb.text(['logcat', '-c'])
+        await adb.mutationShell('logcat -c')
         return '已清空设备日志'
       default:
         throw Error('不支持的 ADB 请求')
@@ -359,39 +641,103 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     const win = getWindow()
     return win && e.senderFrame === win.webContents.mainFrame ? win : null
   }
-  ipcMain.handle('adb:run', (e, serial: string, action: AdbAction, arg?: string, value?: string) => {
+  ipcMain.handle('adb:packages', (e, serial: string, user: string, action: PackageAction, ids: string[]) => {
     const win = valid(e)
-    if (!win) throw Error('Invalid sender')
-    return request(win, serial, action, arg, value)
+    const inventory = cachedPackages(serial, user)
+    if (!win || !inventory || typeof action !== 'string') throw Error('请刷新应用列表后重试')
+    const adb = target(serial, true)
+    const transfers = fileTransfers(win, serial, adb, async () => false)
+    return runPackageBatch(
+      win,
+      serial,
+      adb,
+      (pkg, folder) => exportApk(win, adb, transfers, serial, user, pkg, folder),
+      user,
+      action,
+      ids,
+      inventory,
+      () => cachedPackages(serial, user) === inventory
+    )
   })
-  ipcMain.on('adb:start', (e, serial: string, kind: StreamKind, id: string) => {
+  ipcMain.handle('adb:install-drop', (e, serial: string, user: string, files: string[]) => {
+    const win = valid(e)
+    if (
+      !win ||
+      !Array.isArray(files) ||
+      !files.length ||
+      !files.every((file) => typeof file === 'string' && file)
+    )
+      throw Error('请从访达拖入本地 APK 文件')
+    return request(win, serial, 'install', '', user, { dropped: files })
+  })
+  ipcMain.handle('adb:drop', (e, serial: string, folder: string, files: string[]) => {
+    const win = valid(e)
+    if (!win || !Array.isArray(files) || !files.every((file) => typeof file === 'string' && file))
+      throw Error('无效的拖放文件')
+    return request(win, serial, 'push', folder, '', { dropped: files })
+  })
+  ipcMain.handle(
+    'adb:run',
+    (e, serial: string, action: AdbAction, arg?: string, value?: string, listedVersion?: string) => {
+      if (manager && e.senderFrame === manager.webContents.mainFrame) {
+        if (
+          ![
+            'connect',
+            'disconnect',
+            'deviceInfo',
+            'screenshot',
+            'wirelessMode',
+            'refreshManager',
+            'selectDevice'
+          ].includes(action)
+        )
+          throw Error('Invalid manager action')
+        return request(manager, serial, action, arg, value)
+      }
+      const win = valid(e)
+      if (!win || ['refreshManager', 'selectDevice', 'wirelessMode', 'deviceInfo'].includes(action))
+        throw Error('Invalid sender')
+      return request(win, serial, action, arg, value, { listedVersion })
+    }
+  )
+  ipcMain.on('adb:start', (e, serial: string, kind: StreamKind, id: string, since?: string) => {
     const win = valid(e)
     if (!win || !['shell', 'logcat'].includes(kind) || typeof id !== 'string' || streams.has(id)) return
-    function send(text: string, ended = false) {
-      if (!win?.isDestroyed()) win?.webContents.send('adb:stream', { id, text, ended })
+    function send(text: string, ended = false, entries?: LogcatEntry[]) {
+      if (!win?.isDestroyed()) win?.webContents.send('adb:stream', { id, text, ended, entries })
     }
     try {
       if (streams.size >= 8) throw Error('请先关闭其他终端')
-      const proc = target(serial).stream(kind)
-      streams.set(id, proc)
-      const output = (s: string) => {
-        if (streams.get(id) === proc) send(s)
+      const adb = target(serial)
+      function output(text: string, ended = false, entries?: LogcatEntry[]) {
+        if (streams.get(id) !== stream) return
+        if (ended) streams.delete(id)
+        send(text, ended, entries)
       }
-      proc.stdout.setEncoding('utf8').on('data', output)
-      proc.stderr.setEncoding('utf8').on('data', output)
-      proc.stdin.on('error', () => {})
-      proc.once('error', (err) => output(err.message))
-      proc.once('close', () => {
-        if (streams.get(id) !== proc) return
-        streams.delete(id)
-        send('', true)
-      })
+      if (since !== undefined && (typeof since !== 'string' || !/^\d{1,10}\.\d{9}$/.test(since)))
+        throw Error('无效的日志时间')
+      const cli = () => cliStream(adb.stream(kind, since), output, kind)
+      const { ADB_SERVER_SOCKET, ANDROID_ADB_SERVER_ADDRESS, ANDROID_ADB_SERVER_PORT } = process.env
+      const local =
+        path === defaultAdb() && !ADB_SERVER_SOCKET && !ANDROID_ADB_SERVER_ADDRESS && !ANDROID_ADB_SERVER_PORT
+      const guarded = (open: () => Stream) =>
+        verifiedStream(adb.verifyTarget, open, (error) => output(String(error), true))
+      const stream: Stream = guarded(() =>
+        kind === 'shell' && local
+          ? deviceShell(serial, output, () => guarded(cli), states.get(serial)?.transportId)
+          : cli()
+      )
+      streams.set(id, Object.assign(stream, { serial }))
     } catch (err) {
       send(String(err), true)
     }
   })
   ipcMain.on('adb:input', (e, id: string, text: string) => {
-    if (valid(e) && typeof text === 'string' && text.length < 1048576) streams.get(id)?.stdin.write(text)
+    if (valid(e) && typeof text === 'string' && text.length < 1048576) streams.get(id)?.write(text)
+  })
+  ipcMain.on('adb:resize', (e, id: string, cols: number, rows: number) => {
+    if (valid(e) && [cols, rows].every((n) => Number.isInteger(n) && n > 0 && n <= 10000))
+      streams.get(id)?.resize?.(cols, rows)
   })
   ipcMain.on('adb:stop', (e, id: string) => {
     if (valid(e)) stop(id)

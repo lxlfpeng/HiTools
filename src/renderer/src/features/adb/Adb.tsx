@@ -1,15 +1,19 @@
 import { useEffect, useState, useRef } from 'react'
-import { RefreshCw, Settings, Smartphone, Wifi, Unplug } from 'lucide-react'
-import type { Device } from '../../../../shared/adb'
+import { Settings, Smartphone, Wifi, Unplug } from 'lucide-react'
+import type { Device, PackageResult } from '../../../../shared/adb'
 import { useApp } from '../../store'
 import { FlatDialog } from '../../components/FlatDialog'
 import { Target, bridge, reason } from './common'
-import { Overview } from './Overview'
+import { Overview, HostButtons, type OverviewControls } from './Overview'
 import { Files } from './Files'
-import { Applications, Processes } from './Applications'
+import { Applications } from './Applications'
+import { PackageReports } from './usePackages'
+import { Processes } from './Processes'
 import { Performance } from './Performance'
 import { Screen, Layout } from './Screen'
-import { Shell, Logs } from './Streams'
+import { Shell } from './Streams'
+import { Logs } from './Logs'
+import './streams.scss'
 import './adb.scss'
 
 const pages = {
@@ -24,6 +28,7 @@ const pages = {
   日志: Logs
 }
 type Page = keyof typeof pages
+type BatchReport = PackageResult & { serial: string; user: string; sessionId?: number }
 const labels: Record<string, string> = {
   offline: '离线',
   unauthorized: '未授权',
@@ -36,6 +41,7 @@ function state(d: Device) {
 
 export default function Adb() {
   const visible = useApp((s) => s.routes[s.cursor] === 'adb')
+  const [managing, setManaging] = useState(false)
   const [tab, setTab] = useState<Page>('概览')
   const [devices, setDevices] = useState<Device[]>([])
   const [serial, select] = useState('')
@@ -50,8 +56,47 @@ export default function Adb() {
   const generation = useRef(0)
   const device = devices.find((d) => d.serial === serial)
   const online = device?.state === 'device'
+  // Pending IPC calls outlive Panels on disconnect. Keep results tied to their original device.
+  const [reports, setReports] = useState<BatchReport[]>([])
+  const [viewing, setViewing] = useState<BatchReport>()
+  const currentReport = reports.find(
+    (entry) => online && entry.serial === serial && entry.sessionId === device.sessionId
+  )
+  const report = viewing ?? currentReport ?? reports[0]
+  function receiveReport(user: string, result: PackageResult) {
+    setReports((old) => [...old, { ...result, serial, user, sessionId: device?.sessionId }])
+  }
+  function dismissReport() {
+    setViewing(undefined)
+    setReports((old) => old.filter((entry) => entry !== report))
+  }
+  const previous = useRef<Device | undefined>(undefined)
   useEffect(() => {
-    if (!visible || busy) return
+    const old = previous.current
+    previous.current = device
+    if (
+      old?.state === 'device' &&
+      device?.state === 'device' &&
+      old.serial === device.serial &&
+      old.sessionId !== device.sessionId
+    )
+      setInfo('设备连接已变化，已重置当前会话。请确认设备后重新选择。')
+  }, [device])
+  useEffect(
+    () =>
+      bridge.onManager((event) => {
+        setManaging(event.kind !== 'closed')
+        if (event.kind === 'refresh') refresh((n) => n + 1)
+        if (event.kind === 'select') {
+          useApp.getState().go('adb')
+          select(event.serial)
+          setInfo('')
+        }
+      }),
+    []
+  )
+  useEffect(() => {
+    if ((!visible && !managing) || busy) return
     const token = ++generation.current
     let timer: number
     async function scan() {
@@ -79,9 +124,12 @@ export default function Adb() {
       generation.current++
       clearTimeout(timer)
     }
-  }, [visible, busy, revision])
+  }, [visible, managing, busy, revision])
 
-  async function action(kind: 'choose' | 'connect' | 'disconnect', arg = '') {
+  async function action(
+    kind: 'choose' | 'connect' | 'disconnect' | 'openAdbCli' | 'rootMode' | 'restartAdb',
+    arg = ''
+  ) {
     show(null)
     setBusy(true)
     setInfo('')
@@ -91,6 +139,7 @@ export default function Adb() {
         setDevices([])
         select('')
       }
+      if ((kind === 'restartAdb' || kind === 'rootMode') && result) setDevices([])
       if (kind === 'connect' && !code.trim()) select(arg)
       if (typeof result === 'string') setInfo(result)
     } catch (e) {
@@ -133,17 +182,23 @@ export default function Adb() {
           ))}
         </select>
         <button
-          title="刷新设备"
+          title="设备管理器"
           disabled={busy}
-          onClick={() => {
-            setInfo('')
-            refresh((n) => n + 1)
-          }}
+          onClick={() => bridge.run('', 'openManager').catch((e) => setInfo(reason(e)))}
         >
-          <RefreshCw size={16} />
-        </button>
-        <button title="无线连接或配对" disabled={busy} onClick={() => show('connect')}>
-          <Wifi size={17} />
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            aria-hidden="true"
+          >
+            <path
+              style={{ strokeWidth: 1.3 }}
+              d="M1.75 2.5h6v6h-6z M1.75 11.5h6v6h-6z M11.25 11.5h6v6h-6z M14.25 1.25l4.25 4.25-4.25 4.25L10 5.5z"
+            />
+          </svg>
         </button>
         {device && /:\d+$|_adb-tls-connect\._tcp/.test(serial) && (
           <button title="断开无线设备" disabled={busy} onClick={() => action('disconnect')}>
@@ -167,27 +222,59 @@ export default function Adb() {
           <button onClick={() => setInfo('')}>关闭</button>
         </div>
       )}
-      {online ? (
-        <Panels key={path + '|' + serial} serial={serial} tab={tab} visible={visible} />
-      ) : (
-        <div className="adb-empty">
-          <Smartphone size={42} />
-          <h2>{busy ? '正在连接…' : hint}</h2>
-          <p>
-            {failure
-              ? '从 Android SDK 的 platform-tools 目录选择 adb。'
-              : '开启 USB 调试并连接设备，或使用无线调试。'}
-          </p>
-          <div className="adb-bar">
-            <button onClick={() => show('connect')} disabled={busy}>
-              <Wifi size={15} />
-              无线连接
-            </button>
-            <button onClick={() => show('settings')} disabled={busy}>
-              ADB 设置
-            </button>
-          </div>
+      {visible && report && !currentReport && !viewing && (
+        <div className="adb-info">
+          <span>
+            之前的设备会话　{report.serial}　用户 {report.user}　{report.summary}
+          </span>
+          <button onClick={() => setViewing(report)}>查看结果</button>
         </div>
+      )}
+      {visible && report && (viewing || (currentReport && tab === '应用')) && (
+        <FlatDialog title="批量操作结果" width={520} alert onCancel={dismissReport}>
+          <p>
+            设备 {report.serial}　Android 用户 {report.user}
+          </p>
+          <strong>{report.summary}</strong>
+          <pre className="flat-description">
+            {[...report.failures, ...report.completed.map((name) => '已完成　' + name)].join('\n')}
+          </pre>
+        </FlatDialog>
+      )}
+      {online ? (
+        <PackageReports.Provider value={receiveReport}>
+          <Panels
+            key={JSON.stringify([path, serial, device.sessionId])}
+            serial={serial}
+            tab={tab}
+            visible={visible}
+            controls={{ busy, action }}
+          />
+        </PackageReports.Provider>
+      ) : (
+        <>
+          <div className="adb-bar overview-tools">
+            <HostButtons busy={busy} action={action} />
+          </div>
+          <div className="adb-empty">
+            <Smartphone size={42} />
+            <h2>{busy ? '正在连接…' : hint}</h2>
+            <p>
+              {failure
+                ? '从 Android SDK 的 platform-tools 目录选择 adb。'
+                : '开启 USB 调试并连接设备，或使用无线调试。'}
+            </p>
+            <div className="adb-bar">
+              <button onClick={() => show('connect')} disabled={busy}>
+                <Wifi size={15} />
+                无线连接
+              </button>
+              <button onClick={() => show('settings')} disabled={busy}>
+                ADB 设置
+              </button>
+            </div>
+          </div>
+        </>
       )}
       {dialog === 'settings' && (
         <FlatDialog title="ADB 设置" width={470} onCancel={() => show(null)}>
@@ -235,7 +322,17 @@ export default function Adb() {
   )
 }
 
-function Panels({ serial, tab, visible }: { serial: string; tab: Page; visible: boolean }) {
+function Panels({
+  serial,
+  tab,
+  visible,
+  controls
+}: {
+  serial: string
+  tab: Page
+  visible: boolean
+  controls: OverviewControls
+}) {
   const [visited, setVisited] = useState<Page[]>([])
   useEffect(() => {
     setVisited((old) => (old.includes(tab) ? old : [...old, tab]))
@@ -243,11 +340,11 @@ function Panels({ serial, tab, visible }: { serial: string; tab: Page; visible: 
   return (
     <div className="adb-content">
       {[...new Set([...visited, tab])].map((name) => {
-        const View = pages[name]
+        const View = name === '概览' ? null : pages[name]
         return (
           <div role="tabpanel" aria-label={name} key={name} hidden={name !== tab}>
             <Target.Provider value={{ serial, active: visible && tab === name }}>
-              <View />
+              {View ? <View /> : <Overview {...controls} />}
             </Target.Provider>
           </div>
         )

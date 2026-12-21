@@ -1,6 +1,18 @@
+import { logPacket } from './fixtures/logcat.mjs'
 import { after, before, beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -45,34 +57,97 @@ before(async () => {
   await copyFile(new URL('./fixtures/adb.sh', import.meta.url), file('adb'))
   await chmod(file('adb'), 0o700)
   await write('adb-path.txt', file('adb'))
+  await write('initial-log', logPacket('preserved'))
   await write(source, 'replacement')
-  app = await electron.launch({ args: ['.', '--user-data-dir=' + dir] })
+  const executablePath = process.env.HITOOLS_EXECUTABLE
+  app = await electron.launch({
+    executablePath,
+    args: [...(executablePath ? [] : ['.']), '--user-data-dir=' + dir]
+  })
   page = await app.firstWindow()
   page.setDefaultTimeout(5000)
   panel = page.locator('.adb [role=tabpanel]:visible')
   await app.evaluate(({ dialog }, path) => {
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+    dialog.showOpenDialog = async (_, opts) => ({
+      canceled: false,
+      filePaths: opts.title === '安装 APK' ? [path + '.apk', path + '.APK'] : [path]
+    })
     dialog.showMessageBox = async () => ({ response: 0 })
   }, file(source))
 })
 beforeEach(async () => {
   for (const name of [
     'hold',
+    'late-swap',
+    'stale-size',
+    'replaced',
+    'new-inode',
+    'modified',
+    'link-entry',
+    'target-changed',
+    'rename-race',
+    'swap-on-pull',
+    'wrong-wireless',
+    'wireless-hold',
+    'change-on-pull',
+    'updated-path',
+    'apk-update-on-pull',
+    'wifi-delay',
+    'read-error',
+    'swap-wireless',
+    'changed-ip',
+    'short-push',
+    'change-source',
+    'next-device',
+    'reused',
+    'reassign',
+    'new-hardware',
+    'swap-hardware',
+    'reconnect-root',
+    'partial-apk',
+    'waitlog',
+    'switch-install',
+    'legacy-layout',
+    'rotated',
+    'display',
+    'delay-action',
+    'doing',
+    'layout-busy',
     'pending',
     'released',
     'interrupt',
     'new-log',
+    'terminal-input',
     'local-race',
     'output',
     'ps',
+    'top',
     'no-uid',
     'slow-scan',
-    'scanning'
+    'slow-owner',
+    'wireless',
+    'rooted',
+    'no-root',
+    'forward',
+    'reverse',
+    'scanning',
+    'listing',
+    'packages',
+    'service-error',
+    'switch-after-first',
+    'fail-first'
   ])
     await rm(file(name), { force: true })
   await write('user', '0')
   await write('commands')
+  await write('initial-log', logPacket('preserved'))
   await write('mutations')
+  await page.evaluate(() => {
+    localStorage.removeItem('adb.log.wrap')
+    localStorage.removeItem('adb.process.onlyPackage')
+    localStorage.removeItem('adb.application.layout')
+    localStorage.removeItem('adb.application.columns')
+  })
   await page.reload()
   await nav('ADB 管理')
   await page.getByLabel('选择设备').selectOption('review')
@@ -80,6 +155,7 @@ beforeEach(async () => {
 after(async () => {
   await rm(file('hold'), { force: true })
   await rm(file('scanning'), { force: true })
+  await rm(file('waitlog'), { force: true })
   await app?.close()
   await rm(dir, { recursive: true, force: true })
 })
@@ -113,6 +189,17 @@ test('completed overwrite replaces the chosen file without leaving a staging fil
   assert.equal(await read('device/' + source), 'replacement')
   assert.deepEqual(await readdir(remote), [source])
 })
+test('confirmed upload does not overwrite a change made during transfer', async () => {
+  await write('device/' + source, 'original')
+  await write('race', source)
+  try {
+    await assert.rejects(upload(), /目标文件已变化/)
+    assert.equal(await read('device/' + source), 'concurrent')
+    assert.deepEqual(await readdir(remote), [source])
+  } finally {
+    await rm(file('race'), { force: true })
+  }
+})
 test('an unconfirmed file created during a new upload is never overwritten', async () => {
   await rm(join(remote, source), { force: true })
   await write('race', source)
@@ -124,9 +211,88 @@ test('an unconfirmed file created during a new upload is never overwritten', asy
     await rm(file('race'))
   }
 })
+// Change only files in the isolated fixture while the native confirmation is open.
+async function duringConfirmation(marker, task) {
+  await app.evaluate(({ dialog }, path) => {
+    globalThis.savedConfirm = dialog.showMessageBox
+    dialog.showMessageBox = async () => {
+      process.getBuiltinModule('node:fs').writeFileSync(path, '')
+      return { response: 0 }
+    }
+  }, file(marker))
+  try {
+    await task()
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = globalThis.savedConfirm
+      delete globalThis.savedConfirm
+    })
+  }
+}
+
+test('upload rejects a source truncated during confirmation before staging', async () => {
+  await write('device/' + source, 'original')
+  try {
+    await duringConfirmation(source, () => assert.rejects(upload(), /本地文件已变化/))
+    assert.doesNotMatch(await read('commands'), /^push /m)
+    assert.equal(await read('device/' + source), 'original')
+    assert.equal((await run('review', 'transfers'))[0].status, '失败')
+  } finally {
+    await write(source, 'replacement')
+  }
+})
+
+for (const marker of ['short-push', 'change-source']) {
+  test('upload never publishes an incomplete or changed file: ' + marker, async () => {
+    await write('device/' + source, 'original')
+    await write(marker)
+    try {
+      await assert.rejects(upload(), marker === 'short-push' ? /上传大小/ : /本地文件已变化/)
+      assert.equal(await read('device/' + source), 'original')
+      assert.deepEqual(await readdir(remote), [source])
+      assert.equal((await run('review', 'transfers'))[0].status, '失败')
+    } finally {
+      await write(source, 'replacement')
+    }
+  })
+}
+test('upload accepts an intentionally empty file', async () => {
+  await write(source)
+  try {
+    await upload()
+    assert.equal(await read('device/' + source), '')
+  } finally {
+    await write(source, 'replacement')
+  }
+})
+
+async function dropFiles(names) {
+  await page.evaluate(() => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.multiple = true
+    input.id = 'local-drop'
+    document.body.appendChild(input)
+  })
+  await page.locator('#local-drop').setInputFiles(names.map(file))
+  await page.evaluate(() => {
+    const dataTransfer = new DataTransfer()
+    for (const file of document.querySelector('#local-drop').files) dataTransfer.items.add(file)
+    document
+      .querySelector('[role=tabpanel]:not([hidden]) .device-list')
+      .dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }))
+  })
+}
+async function selectFirst() {
+  await text('First').click()
+  await panel
+    .getByRole('status')
+    .getByText(/dev\.a/)
+    .waitFor()
+}
 test('switching Android users during confirmation cancels uninstall', async () => {
   await tab('应用')
-  await text('dev.a').click()
+  await selectFirst()
   await app.evaluate(({ dialog }) => {
     dialog.showMessageBox = () =>
       new Promise((resolve) => {
@@ -150,7 +316,7 @@ test('switching Android users during confirmation cancels uninstall', async () =
 })
 test('a stale app list cannot clear data after a user switch', async () => {
   await tab('应用')
-  await text('dev.a').click()
+  await selectFirst()
   await write('user', '10')
   await button('清除数据').click()
   await until(async () => !(await panel.getByRole('status').innerText()).includes('正在执行'))
@@ -159,7 +325,7 @@ test('a stale app list cannot clear data after a user switch', async () => {
 })
 test('refreshing as a different user requires reselecting even the same package', async () => {
   await tab('应用')
-  await text('dev.a').click()
+  await selectFirst()
   assert.equal(await button('卸载').isEnabled(), true)
   await write('user', '10')
   await button('刷新').click()
@@ -173,18 +339,23 @@ test('refreshing as a different user requires reselecting even the same package'
 test('a confirmed operation targets the numeric user owning the displayed list', async () => {
   await write('user', '10')
   await tab('应用')
-  await text('dev.a').click()
+  await selectFirst()
   await button('禁用').click()
   await until(async () => !!(await read('mutations')))
   assert.equal((await read('mutations')).trim(), 'pm disable-user --user 10 dev.a')
+  await panel.locator('.luna-icon-list-icon img[style*="grayscale"]').waitFor()
+  assert.match(await read('commands'), /query 10 dev\.a/)
+  await text('First').click({ button: 'right' })
+  assert.equal(await page.getByRole('menuitem', { name: '启用' }).isEnabled(), true)
+  await page.keyboard.press('Escape')
 })
 test('APK installation explicitly selects the displayed Android user', async () => {
   await write('user', '10')
   await tab('应用')
-  await text('dev.a').waitFor()
+  await text('First').waitFor()
   await button('安装 APK').click()
   await until(async () => (await read('commands')).includes('install '))
-  assert.match(await read('commands'), /^install .*--user 10 /m)
+  await until(async () => (await read('commands')).match(/^install .*--user 10 /gm)?.length === 2)
 })
 test('a process belonging to another Android user cannot stop the current user’s package', async () => {
   await tab('进程')
@@ -197,7 +368,7 @@ test('a process belonging to another Android user cannot stop the current user�
 })
 test('leaving Files while a preview loads cannot create an invisible modal', async () => {
   await tab('文件')
-  await hold(() => text('A.txt').dblclick())
+  await hold(() => text('A.txt').click())
   await tab('进程')
   await release()
   assert.equal(await page.locator('dialog:modal').count(), 0)
@@ -206,31 +377,495 @@ test('leaving Files while a preview loads cannot create an invisible modal', asy
 })
 test('a pending preview never shows A under the newly selected B', async () => {
   await tab('文件')
-  await hold(() => text('A.txt').dblclick())
+  await hold(() => text('A.txt').click())
   await text('B.txt').click()
   await release()
   assert.equal(await page.locator('dialog:modal').count(), 0)
-  await button('预览').click()
-  assert.match(await dialog().locator('pre').innerText(), /B\.txt/)
+  await panel
+    .locator('.device-preview')
+    .getByText(/B\.txt/)
+    .waitFor()
+  assert.doesNotMatch(await panel.locator('.device-preview').innerText(), /A\.txt/)
 })
 test('late package details from a closed dialog cannot replace the new selection', async () => {
   await tab('应用')
-  await text('dev.a').dblclick()
+  await text('First').click()
+  await button('应用信息').click()
   await hold(() => dialog().getByText('查看系统详情').click())
   await page.keyboard.press('Escape')
-  await text('dev.b').dblclick()
+  await text('Second').click()
+  await button('应用信息').click()
   await release()
-  assert.match(await dialog().locator('pre').innerText(), /dev\.b/)
+  await dialog().getByText('dev.b', { exact: true }).waitFor()
   await dialog().getByText('查看系统详情').click()
   await dialog()
     .getByText(/details for .*dev\.b/)
     .waitFor()
 })
+async function captureFixture(width = 360) {
+  const png = await page.evaluate((width) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = 640
+    const c = canvas.getContext('2d')
+    c.fillStyle = '#e3e7ea'
+    c.fillRect(0, 0, 360, 640)
+    c.fillStyle = '#2564bc'
+    c.fillRect(80, 280, 200, 80)
+    c.fillStyle = 'white'
+    c.font = '22px sans-serif'
+    c.fillText('HiTools', 145, 327)
+    return canvas.toDataURL().split(',')[1]
+  }, width)
+  await write('screen.png', Buffer.from(png, 'base64'))
+  const xml =
+    '<hierarchy rotation="0"><node class="android.widget.FrameLayout" bounds="[0,0][360,640]"><node class="android.widget.Button" resource-id="dev.a:id/open" text="HiTools" clickable="true" bounds="[80,280][280,360]"/><node class="android.widget.TextView" resource-id="dev.a:id/title" text="Another" bounds="[0,0][100,38]"/></node></hierarchy>'
+  await write('hierarchy.xml', xml)
+  return xml
+}
+
+test('overview toolbar opens the remote with all 11 buttons and retains device information', async () => {
+  await text('Review Phone').waitFor()
+  const tools = panel.locator('.overview-tools button')
+  assert.deepEqual(await tools.evaluateAll((els) => els.map((el) => el.title || el.innerText)), [
+    'ADB 命令行',
+    '重启 ADB 服务',
+    'Root 模式',
+    '端口映射',
+    '遥控器',
+    '字体缩放',
+    '刷新'
+  ])
+  if (process.env.HITOOLS_OVERVIEW_SHOTS)
+    await panel.screenshot({ path: 'release/overview-tools.png', scale: 'css' })
+  await button('遥控器').click()
+  await dialog().waitFor()
+  if (process.env.HITOOLS_OVERVIEW_SHOTS)
+    await dialog().screenshot({ path: 'release/remote-pad.png', scale: 'css' })
+  const codes = {
+    电源: 26,
+    音量减: 25,
+    音量加: 24,
+    上: 19,
+    右: 22,
+    下: 20,
+    左: 21,
+    确认: 23,
+    主页: 3,
+    返回: 4,
+    最近任务: 187
+  }
+  for (const [name, code] of Object.entries(codes)) {
+    await dialog().getByRole('button', { name, exact: true }).click()
+    await until(async () => (await read('mutations')).includes('input keyevent ' + code + '\n'))
+  }
+  await assert.rejects(run('review', 'key', '21; echo bad'))
+  await page.keyboard.press('Escape')
+  await button('字体缩放').click()
+  assert.equal(await dialog().getByRole('textbox').inputValue(), '1.0')
+})
+
+test('overview ports keep PC and device endpoints correct in both directions', async () => {
+  await button('端口映射').click()
+  const dlg = dialog()
+  const add = dlg.getByRole('button', { name: '添加' })
+  await dlg.getByLabel('本地端口').fill('tcp:8080')
+  await dlg.getByLabel('远程端口').fill('65536')
+  assert.ok(await add.isDisabled())
+  await dlg.getByLabel('远程端口').fill('9090')
+  for (const mode of ['forward', 'reverse']) {
+    await dlg.getByLabel('映射方向').selectOption(mode)
+    await add.click()
+    const row = dlg.locator('.luna-data-grid-node')
+    await row.first().waitFor()
+    assert.deepEqual(await row.locator('td').allInnerTexts(), ['tcp:8080', 'tcp:9090'])
+    if (process.env.HITOOLS_OVERVIEW_SHOTS)
+      await dlg.screenshot({ path: 'release/ports-dialog.png', scale: 'css' })
+    await dlg.getByTitle('刷新映射').click()
+    await row.first().click()
+    await dlg.getByTitle('移除映射').click()
+    await dlg.getByText('暂无映射').waitFor()
+  }
+  const cmds = await read('commands')
+  assert.match(cmds, /forward --no-rebind tcp:8080 tcp:9090/)
+  assert.match(cmds, /reverse --no-rebind tcp:9090 tcp:8080/)
+  assert.match(cmds, /forward --remove tcp:8080/)
+  assert.match(cmds, /reverse --remove tcp:9090/)
+})
+
+test('overview controls confirm restart and root, handle a production refusal and verify uid', async () => {
+  await text('Review Phone').waitFor()
+  await app.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 1 })
+  })
+  try {
+    assert.equal(await run('review', 'rootMode'), '')
+    assert.equal(await run('review', 'restartAdb'), '')
+    assert.doesNotMatch(await read('commands'), /^(root|kill-server|start-server)$/m)
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 0 })
+    })
+  }
+  await write('no-root')
+  await button('Root 模式').click()
+  await page.getByText(/此设备不支持 ADB Root 模式/).waitFor()
+  await rm(file('no-root'))
+  await button('Root 模式').click()
+  await panel.getByTitle('Root 模式已开启').waitFor()
+  assert.ok(await button('Root 模式').isDisabled())
+  await button('重启 ADB 服务').click()
+  await page.getByText(/本机 ADB 服务已重启/).waitFor()
+  await text('Review Phone').waitFor()
+  assert.match(await read('commands'), /kill-server\nstart-server/)
+  await page.getByLabel('选择设备').selectOption('192.168.0.2:5555')
+  assert.ok(await page.getByTitle('重启 ADB 服务').isEnabled())
+})
+
+test(
+  'overview CLI uses the configured directory as a single Terminal argument',
+  { skip: process.platform !== 'darwin' },
+  async () => {
+    await app.evaluate(() => {
+      const cp = process.getBuiltinModule('node:child_process')
+      const EventEmitter = process.getBuiltinModule('node:events').EventEmitter
+      globalThis.originalSpawn = cp.spawn
+      cp.spawn = (exe, args, options) => {
+        if (exe !== '/usr/bin/open') return globalThis.originalSpawn(exe, args, options)
+        globalThis.terminalArgs = { args, cwd: options.cwd }
+        const child = new EventEmitter()
+        setImmediate(() => child.emit('exit', 0))
+        return child
+      }
+    })
+    try {
+      await button('ADB 命令行').click()
+      await page.getByText(/已打开 ADB 所在目录的终端/).waitFor()
+      assert.deepEqual(await app.evaluate(() => globalThis.terminalArgs), {
+        args: ['-a', 'Terminal', dir],
+        cwd: dir
+      })
+    } finally {
+      await app.evaluate(() => {
+        process.getBuiltinModule('node:child_process').spawn = globalThis.originalSpawn
+        delete globalThis.originalSpawn
+        delete globalThis.terminalArgs
+      })
+    }
+  }
+)
+
+async function openManager() {
+  const next = app.waitForEvent('window', { timeout: 6000 })
+  await page.getByRole('button', { name: '设备管理器' }).click()
+  const manager = await next
+  manager.setDefaultTimeout(6000)
+  manager.on('pageerror', (err) => console.error(err.message))
+  await manager.getByText('Review Phone', { exact: true }).first().waitFor()
+  return manager
+}
+
+test('device manager previews, filters and switches without tearing down the main ADB session', async () => {
+  await captureFixture()
+  if (await page.getByTitle('切换到深色').count()) await page.getByTitle('切换到深色').click()
+  const mgr = await openManager()
+  try {
+    await mgr.locator('.manager-shell[data-theme="dark"]').waitFor()
+    const table = mgr.locator('tr.luna-data-grid-node')
+    const usb = mgr.getByText('review', { exact: true })
+    await mgr.getByText('Android 15 (API 35)', { exact: true }).waitFor()
+    await mgr.getByPlaceholder('过滤').fill('TEST01')
+    await until(async () => (await table.count()) === 1)
+    await mgr.getByPlaceholder('过滤').clear()
+    await usb.click()
+    await mgr.locator('.manager-preview img').waitFor()
+    assert.equal(await mgr.getByTitle('无线模式').isEnabled(), true)
+    if (process.env.HITOOLS_MANAGER_SHOT)
+      await mgr.screenshot({ path: process.env.HITOOLS_MANAGER_SHOT, scale: 'css' })
+    await mgr.getByText('192.168.0.2:5555', { exact: true }).click()
+    await mgr.getByText('设备离线').waitFor()
+    assert.equal(await mgr.getByLabel('IP 地址', { exact: true }).inputValue(), '192.168.0.2')
+    assert.equal(await mgr.getByLabel('端口', { exact: true }).inputValue(), '5555')
+    assert.equal(await mgr.locator('.manager-preview img').count(), 0)
+    await assert.rejects(mgr.evaluate(() => window.desktop.adb.run('review', 'key', '3')))
+    await page.getByLabel('选择设备').selectOption('192.168.0.2:5555')
+    await usb.dblclick()
+    await until(async () => (await page.getByLabel('选择设备').inputValue()) === 'review')
+    await page.getByRole('button', { name: '设备管理器' }).click()
+    assert.equal(app.windows().length, 2)
+  } finally {
+    await mgr.close()
+  }
+  assert.equal(await run('review', 'appUser'), '0')
+})
+
+test('device manager pairs with stdin, enables wireless on a mock USB device and remembers disconnected devices', async () => {
+  await captureFixture()
+  let mgr = await openManager()
+  const address = '192.168.0.3:5555'
+  const wifi = () => mgr.getByText(address, { exact: true })
+  try {
+    await mgr.getByRole('button', { name: '配对', exact: true }).click()
+    const modal = mgr.getByRole('dialog')
+    await modal.getByLabel('配对 IP 地址').fill('192.168.0.3')
+    await modal.getByLabel('配对端口').fill('40801')
+    const pair = modal.getByRole('button', { name: '配对', exact: true })
+    assert.ok(await pair.isDisabled())
+    await modal.getByLabel('配对码').fill('123456')
+    await pair.click()
+    await modal.waitFor({ state: 'hidden' })
+    assert.match(await read('commands'), /pair 192.168.0.3:40801\n/)
+    assert.doesNotMatch(await read('commands'), /123456/)
+    await mgr.getByText('review', { exact: true }).click()
+    await mgr.getByTitle('无线模式').click()
+    await wifi().waitFor()
+    assert.match(await read('commands'), /tcpip 5555/)
+    assert.ok(await mgr.getByTitle('无线模式').isDisabled())
+    await wifi().click()
+    await mgr.getByTitle('断开连接').click()
+    await mgr.getByText('设备离线').waitFor()
+    await mgr.close()
+    mgr = await openManager()
+    await wifi().click()
+    assert.equal(await mgr.getByLabel('IP 地址', { exact: true }).inputValue(), '192.168.0.3')
+    await mgr.getByRole('button', { name: '连接', exact: true }).click()
+    await mgr.getByTitle('断开连接').click()
+    await mgr.getByTitle('删除离线记录').click()
+    await wifi().waitFor({ state: 'hidden' })
+    assert.equal((await read('commands')).match(/^connect 192.168.0.3:5555/gm).length, 2)
+  } finally {
+    if (!mgr.isClosed()) await mgr.close()
+  }
+})
+
+test('layout inspector links the screenshot, tree, attributes, XPath and untouched XML', async () => {
+  const xml = await captureFixture()
+  await tab('布局')
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  await button('保存 XML').waitFor()
+  await until(() => button('保存 XML').isEnabled())
+  await canvas.click()
+  await text('200 × 80').waitFor()
+  assert.equal(await panel.locator('.inspect-path button').innerText(), '//*[@resource-id="dev.a:id/open"]')
+  assert.equal(await panel.locator('.inspect-class').innerText(), 'android.widget.Button')
+  await panel.getByLabel('显示属性').check()
+  await panel.locator('.inspect-xml').getByText('clickable', { exact: true }).first().waitFor()
+  await button('全部折叠').click()
+  await button('全部展开').click()
+  await panel.getByPlaceholder('搜索组件或属性').fill('Another')
+  await panel.locator('.inspect-results button').click()
+  await text('100 × 38').waitFor()
+  await button('向右旋转').click()
+  await canvas.click()
+  await text('200 × 80').waitFor()
+  await saveToOutput()
+  await button('保存 XML').click()
+  await text('XML 已保存').waitFor()
+  assert.equal(await read('output'), xml)
+  await tab('进程')
+  await tab('布局')
+  assert.equal(await panel.locator('.inspect-class').innerText(), 'android.widget.Button')
+  const commands = await read('commands')
+  assert.equal(commands.match(/dev\.hitools\.device\.Layout/g).length, 1)
+  assert.doesNotMatch(commands, /uiautomator dump/)
+})
+test('layout XPath resolves the selected node in exported XML without a unique resource id', async () => {
+  const xml = (await captureFixture())
+    .replace('dev.a:id/open', 'dev.a:id/title')
+    .replace(
+      '<node class="android.widget.Button"',
+      '<node class="android.view.View"/><node class="android.widget.Button"'
+    )
+  await write('hierarchy.xml', xml)
+  await tab('布局')
+  await until(() => button('保存 XML').isEnabled())
+  await panel.locator('canvas.luna-image-viewer-image').click()
+  await text('200 × 80').waitFor()
+  const path = await panel.locator('.inspect-path button').getAttribute('title')
+  const match = await page.evaluate(
+    ({ xml, path }) => {
+      const doc = new DOMParser().parseFromString(xml, 'application/xml')
+      const result = doc.evaluate(path, doc, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null)
+      return [result.snapshotLength, result.snapshotItem(0)?.getAttribute('text')]
+    },
+    { xml, path }
+  )
+  assert.deepEqual(match, [1, 'HiTools'])
+})
+test('layout retries a rotated frame once and never overlays a persistently incompatible tree', async () => {
+  const xml = await captureFixture()
+  await write('display', 'Display: mDisplayId=0\n cur=360x640\n mRotation=0\n')
+  await write('rotated', xml.replace('rotation="0"', 'rotation="2"'))
+  await tab('布局')
+  await until(() => button('保存 XML').isEnabled())
+  assert.equal((await read('commands')).match(/exec-out screencap/g)?.length, 2)
+  await write('hierarchy.xml', xml.replace('[360,640]', '[640,360]'))
+  await button('刷新布局').click()
+  await panel.getByText(/屏幕方向或尺寸已变化/).waitFor()
+  assert.equal((await read('commands')).match(/exec-out screencap/g)?.length, 4)
+  assert.ok(await button('复制 XML').isDisabled())
+  assert.ok(await button('保存截图').isEnabled())
+  assert.equal(await panel.locator('.inspect-xml').count(), 0)
+})
+test('layout refresh shows the new screenshot before XML and recovers after a busy window', async () => {
+  await captureFixture()
+  await tab('布局')
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  await until(() => button('保存 XML').isEnabled())
+  await canvas.click()
+  await text('200 × 80').waitFor()
+  await captureFixture(400)
+  await write('legacy-layout')
+  await write('layout-busy')
+  await hold(() => button('刷新布局').click())
+  try {
+    await text('正在读取组件树…').waitFor()
+    assert.equal(await canvas.getAttribute('width'), '400')
+    assert.equal(await panel.locator('.inspect-class').count(), 0)
+    assert.equal(await button('复制 XML').isEnabled(), false)
+    assert.equal(await button('刷新布局').isEnabled(), false)
+  } finally {
+    await release()
+  }
+  await text('截图已更新。界面持续变化，请稍后刷新组件树。').waitFor()
+  assert.equal(await button('保存 XML').isEnabled(), false)
+  assert.equal(await button('保存截图').isEnabled(), true)
+  assert.equal(await canvas.getAttribute('width'), '400')
+  assert.doesNotMatch(await panel.innerText(), /No such file|data\/local\/tmp/)
+  await rm(file('layout-busy'))
+  await captureFixture()
+  await button('刷新布局').click()
+  await until(() => button('保存 XML').isEnabled())
+  await canvas.click()
+  await text('200 × 80').waitFor()
+  const commands = await read('commands')
+  assert.match(commands, /exec-out screencap[^]*dev\.hitools\.device\.Layout/)
+  assert.equal(commands.match(/uiautomator dump/g).length, 2)
+})
+test('screen capture copies PNG, exports rotated pixels, resets and recaptures', async () => {
+  await captureFixture()
+  await tab('截屏')
+  await panel.getByAltText('设备截图').waitFor()
+  await button('1:1').click()
+  await button('向右旋转').click()
+  await saveToOutput()
+  await button('保存').click()
+  await text('截图已保存').waitFor()
+  const bytes = await readFile(file('output'))
+  assert.equal(bytes.readUInt32BE(16), 640)
+  assert.equal(bytes.readUInt32BE(20), 360)
+  await button('重置').click()
+  await app.evaluate(({ clipboard, BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    globalThis.restoreCopy = [clipboard.write, win.isFocused]
+    win.isFocused = () => true
+    clipboard.write = async ([item]) => {
+      const blob = await item.getType('image/png')
+      globalThis.copiedPng = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    }
+  })
+  try {
+    await button('复制截图').click()
+    await text('截图已复制').waitFor()
+    assert.equal(
+      await app.evaluate(() => globalThis.copiedPng),
+      (await readFile(file('screen.png'))).toString('base64')
+    )
+  } finally {
+    await app.evaluate(({ clipboard, BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      ;[clipboard.write, win.isFocused] = globalThis.restoreCopy
+      delete globalThis.restoreCopy
+      delete globalThis.copiedPng
+    })
+  }
+  await button('重新截图').click()
+  await until(async () => (await read('commands')).match(/exec-out screencap/g)?.length === 2)
+})
+test('terminal palette, context menu and session close work on the selected terminal', async () => {
+  await tab('终端')
+  const term = panel.locator('.xterm-screen:visible')
+  await term.waitFor()
+  await term.click()
+  await page.keyboard.type('echo editing; ')
+  await button('快捷命令').click()
+  await page.getByPlaceholder('输入命令').fill('电池')
+  await page.locator('.luna-command-palette-list li').first().click()
+  await until(
+    async () =>
+      (await readdir(dir)).includes('terminal-input') &&
+      (await read('terminal-input')).includes('dumpsys battery')
+  )
+  await delay(100)
+  assert.equal(await read('terminal-input'), 'echo editing; dumpsys battery')
+  await page.keyboard.press('Enter')
+  await until(async () => (await read('terminal-input')).endsWith('battery\r'))
+  await term.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '重置' }).click()
+  await until(async () => (await read('commands')).match(/-tt/g)?.length === 2)
+  await button('新建终端').click()
+  await button('关闭终端 2').click()
+  assert.equal(await button('终端 1').getAttribute('aria-pressed'), 'true')
+  await button('关闭终端 1').click()
+  assert.equal(await term.count(), 0)
+})
+test('multiline Logcat records wrap in the message column and stay intact through filtering', async () => {
+  const message =
+    'java.util.NoSuchElementException: 设备未就绪\n\tat android.os.Looper.loop(Looper.java:317)\n\tat com.example.' +
+    'LongClassName'.repeat(12) +
+    '.run()'
+  await write(
+    'new-log',
+    Buffer.concat([
+      logPacket(message, { tag: 'HidlToAidlSensorAdapter', priority: 5 }),
+      logPacket('Unable to set callback.', { tag: 'FingerprintService', priority: 6 }),
+      logPacket('Service started', { tag: 'ActivityManager', priority: 4 })
+    ])
+  )
+  await tab('日志')
+  const list = panel.locator('.luna-virtual-list')
+  const rows = list.locator('.luna-virtual-list-items .luna-logcat-entry')
+  await rows.nth(3).waitFor()
+  await button('暂停').click()
+  const stack = rows.nth(1).locator('.luna-logcat-message')
+  assert.equal(await stack.textContent(), message)
+  assert.equal(await rows.nth(1).locator('.luna-logcat-date').count(), 1)
+  assert.ok(await stack.evaluate((el) => el.clientHeight > 3 * parseFloat(getComputedStyle(el).lineHeight)))
+  assert.ok(await list.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+  if (process.env.HITOOLS_LOG_SHOT)
+    await panel.screenshot({ path: process.env.HITOOLS_LOG_SHOT, scale: 'css' })
+  await button('自动换行').click()
+  await until(async () => await list.evaluate((el) => el.scrollWidth > el.clientWidth))
+  await button('自动换行').click()
+  await until(async () => await list.evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+  await panel.getByPlaceholder('过滤', { exact: true }).fill('Looper.java')
+  await until(async () => (await rows.count()) === 1)
+  assert.equal(await rows.first().locator('.luna-logcat-message').textContent(), message)
+})
+test('log views switch, filter, copy by context menu and clear only the local display', async () => {
+  await write('new-log', logPacket('test warning', { pid: 456, tid: 518, tag: 'netd', priority: 5 }))
+  await tab('日志')
+  await text('test warning').waitFor()
+  await button('暂停').click()
+  await panel.getByLabel('最低日志级别').selectOption('W')
+  await until(async () => (await panel.locator('.luna-logcat-message').count()) === 1)
+  await text('456-518').waitFor()
+  await panel.getByLabel('日志视图').selectOption('compact')
+  await until(async () => (await panel.locator('.luna-logcat-pid').count()) === 0)
+  await button('自动换行').click()
+  await text('test warning').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '复制' }).waitFor()
+  await page.getByRole('menuitem', { name: '清屏' }).click()
+  await until(async () => (await panel.locator('.luna-logcat-message').count()) === 0)
+  assert.doesNotMatch(await read('commands'), /logcat -c/)
+})
+
 test('paused Logcat retains its snapshot and does not reconnect on a tab change', async () => {
   await tab('日志')
-  await panel.locator('.adb-log div').first().waitFor()
+  await panel.locator('.adb-log .luna-virtual-list-items .luna-logcat-message').first().waitFor()
   await button('暂停').click()
-  const snapshot = await panel.locator('.adb-log').innerText()
+  const snapshot = await panel.locator('.luna-logcat-message').first().innerText()
+  assert.equal(snapshot, 'preserved')
   await tab('进程')
   await text('u0_a1').waitFor()
   await tab('日志')
@@ -238,38 +873,69 @@ test('paused Logcat retains its snapshot and does not reconnect on a tab change'
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
   )
-  assert.equal(await panel.locator('.adb-log').innerText(), snapshot)
-  assert.equal((await read('commands')).match(/logcat -v/g)?.length, 1)
-  const fresh = '12-01 11:12:15.333 123 456 D tag: resumed'
-  await write('new-log', fresh)
+  assert.equal(await panel.locator('.luna-logcat-message').first().innerText(), snapshot)
+  assert.equal((await read('commands')).match(/logcat -B/g)?.length, 1)
+  const fresh = 'resumed'
+  await write('new-log', logPacket(fresh))
   await button('继续').click()
   await text(fresh).waitFor()
-  assert.deepEqual(await panel.locator('.adb-log div').allTextContents(), [snapshot, fresh])
+  assert.deepEqual(
+    await panel.locator('.adb-log .luna-virtual-list-items .luna-logcat-message').allTextContents(),
+    [snapshot, 'resumed']
+  )
+})
+test('Logcat resumes from the last nanosecond and recovers more than 300 records', async () => {
+  await tab('日志')
+  await text('preserved').waitFor()
+  await button('暂停').click()
+  const packets = Array.from({ length: 350 }, (_, i) => {
+    const packet = logPacket('entry-' + i)
+    packet.writeUInt32LE(266123457 + i, 16)
+    return packet
+  })
+  const earlier = logPacket('one nanosecond earlier')
+  earlier.writeUInt32LE(266123455, 16)
+  await write('initial-log', Buffer.concat([earlier, logPacket('preserved')]))
+  await write('new-log', Buffer.concat([logPacket('preserved'), ...packets]))
+  await button('继续').click()
+  await panel.getByText('352 / 352 条').waitFor()
+  const commands = (await read('commands')).split('\n').filter((line) => line.startsWith('logcat -B'))
+  assert.deepEqual(commands, [
+    'logcat -B -T 300',
+    'logcat -B -T ' + logPacket('preserved').readUInt32LE(12) + '.266123455'
+  ])
+  await button('暂停').click()
+  const evicted = logPacket('evicted')
+  evicted.writeUInt32LE(266124000, 16)
+  await write('initial-log', evicted)
+  await rm(file('new-log'))
+  await button('继续').click()
+  await panel.getByText(/部分日志可能缺失/).waitFor()
 })
 test('switching ADB tabs keeps open shells, but returning from another tool only starts the selected one', async () => {
   await tab('终端')
-  const ready = panel.locator('.xterm-rows:visible').getByText('Ready for input')
+  const ready = panel.locator('.xterm-screen:visible')
   await ready.waitFor()
-  await button('＋ 新建').click()
+  await button('新建终端').click()
   await ready.waitFor()
   await tab('进程')
   await text('u0_a1').waitFor()
   await tab('终端')
   await ready.waitFor()
-  assert.equal((await read('commands')).match(/-tt/g)?.length, 2)
+  await until(async () => (await read('commands')).match(/-tt/g)?.length === 2)
   await nav('JSON 格式化')
   await page.locator('.json-workspace:visible').waitFor()
   await write('commands')
   await nav('ADB 管理')
   await ready.waitFor()
-  assert.equal((await read('commands')).match(/-tt/g)?.length, 1)
-  await button('Shell 1').click()
+  await until(async () => (await read('commands')).match(/-tt/g)?.length === 1)
+  await button('终端 1').click()
   await ready.waitFor()
-  assert.equal((await read('commands')).match(/-tt/g)?.length, 2)
+  await until(async () => (await read('commands')).match(/-tt/g)?.length === 2)
 })
 test('returning to a different panel does not reopen hidden shell sessions', async () => {
   await tab('终端')
-  await panel.locator('.xterm-rows').getByText('Ready for input').waitFor()
+  await panel.locator('.xterm-screen:visible').waitFor()
   await tab('进程')
   await text('u0_a1').waitFor()
   await nav('JSON 格式化')
@@ -280,7 +946,7 @@ test('returning to a different panel does not reopen hidden shell sessions', asy
   await text('u0_a1').waitFor()
   assert.doesNotMatch(await read('commands'), /-tt/)
   await tab('终端')
-  await panel.locator('.xterm-rows').getByText('Ready for input').waitFor()
+  await panel.locator('.xterm-screen:visible').waitFor()
 })
 
 const run = (...args) => page.evaluate((args) => window.desktop.adb.run(...args), args)
@@ -299,6 +965,28 @@ test('a local file created during download survives and staging is cleaned up', 
     false
   )
 })
+test('single APK export suggests the app name before package and version', async () => {
+  await tab('应用')
+  await selectFirst()
+  await app.evaluate(({ dialog }) => {
+    globalThis.originalSave = dialog.showSaveDialog
+    dialog.showSaveDialog = async (_, options) => {
+      globalThis.suggestedApk = options.defaultPath
+      return { canceled: true }
+    }
+  })
+  try {
+    await button('导出 APK').click()
+    await until(async () => !!(await app.evaluate(() => globalThis.suggestedApk)))
+    assert.equal(await app.evaluate(() => globalThis.suggestedApk), 'First-dev.a-1.0.apk')
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showSaveDialog = globalThis.originalSave
+      delete globalThis.originalSave
+      delete globalThis.suggestedApk
+    })
+  }
+})
 test('APK export refuses to replace a changed local file', async () => {
   await saveToOutput()
   await write('output', 'original')
@@ -313,6 +1001,98 @@ test('download can create a new file and replace an unchanged confirmed file', a
   await write('output', 'original')
   await run('review', 'pull', '/sdcard/A.txt')
   assert.equal(await read('output'), 'downloaded')
+})
+test('performance shows AYA charts, keeps idle FPS distinct and stops polling while paused or hidden', async () => {
+  // Overview also reads uptime. Only the performance sampler reads both CPU snapshots.
+  const samples = async () => ((await read('commands')).match(/echo __CPU_END__/g) || []).length
+  await tab('性能')
+  const monitor = panel.locator('.performance-metric')
+  const values = panel.locator('.luna-performance-monitor-value')
+  await text('FPS First').waitFor()
+  await until(async () => (await values.last().innerText()) === '0')
+  assert.equal(await monitor.locator('canvas').count(), 5)
+  assert.deepEqual(await values.allInnerTexts(), ['50%', '25%', '75%', '3000MB', '0'])
+  assert.deepEqual(await panel.locator('.luna-performance-monitor-title').allInnerTexts(), [
+    'CPU 44.5°C',
+    'CPU0 1555MHz',
+    'CPU1 2200MHz',
+    '内存 75%',
+    'FPS First'
+  ])
+  assert.match(await panel.locator('.device-toolbar').innerText(), /已开机 1:01:01:01/)
+  assert.match(await panel.locator('.battery-info').innerText(), /4.12V 34.3°C\s*83%/)
+  assert.equal((await read('commands')).match(/query 0 dev.a/g)?.length, 1)
+  const chart = monitor.first().locator('canvas')
+  await button('暂停').click()
+  const count = await samples()
+  assert.ok(count > 0)
+  const frozen = await chart.evaluate((c) => c.toDataURL())
+  await delay(1200)
+  assert.equal(await samples(), count)
+  assert.equal(await chart.evaluate((c) => c.toDataURL()), frozen)
+  await button('清空曲线').click()
+  await until(async () => (await chart.evaluate((c) => c.toDataURL())) !== frozen)
+  await button('继续').click()
+  await until(async () => (await samples()) > count)
+  await tab('概览')
+  const hidden = await samples()
+  await delay(1200)
+  assert.equal(await samples(), hidden)
+  await tab('性能')
+  await until(async () => (await samples()) > hidden)
+})
+test('process monitor displays app icons and suffixes, sorts metrics and keeps a verified selection', async () => {
+  const header = 'PID %CPU TIME+ RES UID USER NAME [ARGS]\n'
+  await write(
+    'top',
+    header +
+      '1 12.5 1:01.02 1024K 10001 u0_a1 dev.a:push dev.a:push\n2 9.1 0:49.95 33M 1000 system system_server system_server\n'
+  )
+  await tab('进程')
+  const rows = panel.locator('tr.luna-data-grid-node')
+  await text('First:push').waitFor()
+  const footer = panel.locator('.device-list + .adb-status')
+  assert.equal(await footer.innerText(), '共 2 个进程')
+  assert.equal(await button('停止应用').innerText(), '停止应用')
+  assert.equal(await panel.locator('.device-toolbar [role=status]').count(), 0)
+  assert.ok((await footer.boundingBox()).y > (await rows.first().boundingBox()).y)
+  assert.deepEqual(
+    (await panel.locator('th').allTextContents()).map((t) => t.trim()),
+    ['进程名称', '% CPU', 'CPU 时间', '内存', 'PID', '用户']
+  )
+  assert.equal(await rows.first().locator('td').first().innerText(), 'system_server')
+  assert.equal(await rows.locator('img').count(), 1)
+  assert.equal(await rows.first().evaluate((r) => r.clientHeight), 20)
+  assert.ok(await panel.locator('th[data-id=res] .luna-data-grid-icon-caret-down').isVisible())
+  await text('% CPU').click()
+  await text('% CPU').click()
+  await until(async () => (await rows.first().innerText()).startsWith('First:push'))
+  assert.deepEqual(await rows.first().locator('td').allInnerTexts(), [
+    'First:push',
+    '12.5',
+    '1:01.02',
+    '1024K',
+    '1',
+    'u0_a1'
+  ])
+  await panel.getByLabel('仅显示应用').check()
+  await until(async () => (await rows.count()) === 1)
+  await panel.getByPlaceholder('过滤').fill('dev.a')
+  assert.equal(await footer.innerText(), '共 1 个进程')
+  if (process.env.HITOOLS_OVERVIEW_SHOTS)
+    await panel.screenshot({ path: 'release/process-footer.png', scale: 'css' })
+  await rows.first().click()
+  assert.ok(await button('停止应用').isEnabled())
+  await write('top', header + '1 3.8 1:01.12 33M 10001 u0_a1 dev.a:push dev.a:push\n')
+  await text('3.8').waitFor({ timeout: 9000 })
+  assert.equal((await read('commands')).match(/query 0 all/g)?.length, 1)
+  assert.equal(await panel.locator('tr.luna-data-grid-selected').count(), 1)
+  assert.ok(await button('停止应用').isEnabled())
+  await write('top', header + '1 2.1 0:00.02 33M 10002 u0_a2 dev.a:push dev.a:push\n')
+  await button('刷新').click()
+  await text('没有匹配的进程').waitFor()
+  assert.equal(await footer.innerText(), '共 0 个进程')
+  assert.ok(await button('停止应用').isDisabled())
 })
 test('a different UID using the package name cannot be stopped', async () => {
   await write('ps', '1 10002 u0_a2 10 00:00:00 dev.a\n')
@@ -358,6 +1138,15 @@ test('late empty device scan cannot invalidate a newer connection', async () => 
   await page.evaluate(() => window.oldScan)
   assert.equal((await run('review', 'files', '/sdcard')).rows.length, 2)
 })
+test('ADB header keeps device management and the offline page keeps wireless setup', async () => {
+  const head = page.locator('.adb-head')
+  assert.ok(await head.getByTitle('设备管理器').isVisible())
+  assert.equal(await head.getByTitle(/刷新设备|无线连接或配对/).count(), 0)
+  await page.getByLabel('选择设备').selectOption('192.168.0.2:5555')
+  await page.getByRole('button', { name: '无线连接', exact: true }).click()
+  await page.getByRole('dialog', { name: '无线调试' }).waitFor()
+  await page.keyboard.press('Escape')
+})
 test('listed offline wireless devices can disconnect but unknown and USB targets cannot', async () => {
   await page.getByLabel('选择设备').selectOption('192.168.0.2:5555')
   await page.getByTitle('断开无线设备').click()
@@ -371,35 +1160,44 @@ test('log filtering retains the original package when a PID is reused', async ()
   await write('ps', '123 10001 u0_a1 10 00:00:00 dev.a\n')
   await tab('日志')
   const pkg = panel.getByPlaceholder('包名', { exact: true })
-  const logs = panel.locator('.adb-log div')
+  const logs = panel.locator('.adb-log .luna-virtual-list-items .luna-logcat-message')
   await pkg.fill('dev.a')
   await logs.first().waitFor()
   const original = await logs.first().innerText()
   await tab('文件')
   await write('ps', '123 10002 u0_a2 10 00:00:00 dev.b\n')
-  const fresh = '12-01 11:13:15.333 123 456 D tag: after reuse'
-  await write('new-log', fresh)
+  const fresh = 'after reuse'
+  await write('new-log', logPacket(fresh))
   await tab('日志')
   await pkg.fill('dev.b')
   await text(fresh).waitFor()
-  assert.deepEqual(await logs.allTextContents(), [fresh])
+  assert.deepEqual(await logs.allTextContents(), ['after reuse'])
   await pkg.fill('dev.a')
+  await until(async () => (await logs.first().textContent()) === original)
   assert.deepEqual(await logs.allTextContents(), [original])
 })
 test('unsubmitted file address prevents actions on the old path until committed or reverted', async () => {
   await tab('文件')
   await text('A.txt').click()
   const path = panel.getByLabel('设备路径')
+  const edit = () => panel.locator('.luna-path-bar-address').click()
+  await edit()
   await path.fill('/sdcard/another')
-  for (const label of ['新建文件夹', '上传', '重命名', '删除', '下载', '复制路径', '预览'])
-    assert.equal(await button(label).isDisabled(), true, label)
+  await text('A.txt').dispatchEvent('contextmenu', { bubbles: true })
+  assert.equal(await page.getByRole('menu').count(), 0)
   await path.press('Escape')
-  assert.equal(await path.inputValue(), '/sdcard')
-  assert.equal(await button('删除').isEnabled(), true)
+  assert.equal(await path.inputValue(), '/')
+  await text('A.txt').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '删除' }).waitFor()
+  await page.keyboard.press('Escape')
+  await edit()
+  assert.equal(await path.inputValue(), '/')
+  assert.doesNotMatch(await read('commands'), /cd '\/sdcard\/another'/)
   await path.fill('/sdcard/another')
   await path.press('Enter')
-  await text('A.txt').waitFor()
-  assert.equal(await button('上传').isEnabled(), true)
+  await panel.locator('.luna-path-bar-item').filter({ hasText: 'another' }).waitFor()
+  await panel.locator('.device-list').click({ button: 'right', position: { x: 260, y: 210 } })
+  await page.getByRole('menuitem', { name: '上传' }).waitFor()
   assert.match(await read('commands'), /cd '\/sdcard\/another'/)
 })
 test('font scale accepts decimal upper bound and rejects malformed or out-of-range input', async () => {
@@ -417,11 +1215,1840 @@ test('a device without UID lookup still lists processes but cannot force-stop th
 test('logs received before the initial PID lookup get the first package snapshot', async () => {
   await write('ps', '123 10001 u0_a1 10 00:00:00 dev.a\n')
   await hold(() => tab('日志'))
-  const logs = panel.locator('.adb-log div')
+  const logs = panel.locator('.adb-log .luna-virtual-list-items .luna-logcat-message')
   await logs.first().waitFor()
   await panel.getByPlaceholder('包名', { exact: true }).fill('dev.a')
-  assert.equal(await logs.count(), 0)
+  await until(async () => (await logs.count()) === 0)
   await release()
   await logs.first().waitFor()
   assert.match(await logs.first().innerText(), /preserved/)
+})
+
+test('file browser opens at root, navigates breadcrumbs, filters and preserves view preferences', async () => {
+  await write('listing', '41ed|4096|50|./sdcard\n81b4|10|20|./A.txt\n81b4|12|20|./<stamp> & test.txt\n')
+  await tab('文件')
+  await text('sdcard').waitFor()
+  const names = panel.locator('.luna-icon-list-name-wrapper')
+  assert.deepEqual(await names.allTextContents(), ['sdcard', 'A.txt', '<stamp> & test.txt'])
+  assert.equal(await panel.locator('stamp').count(), 0)
+  assert.equal(await panel.getByLabel('设备路径').inputValue(), '/')
+  await panel.getByPlaceholder('过滤').fill('SDC')
+  await names.first().dblclick()
+  await panel.locator('.luna-path-bar-item').filter({ hasText: 'sdcard' }).waitFor()
+  await panel.getByTitle('后退').click()
+  await until(async () => (await panel.getByLabel('设备路径').inputValue()) === '/')
+  await panel.getByTitle('前进').click()
+  await until(async () => (await panel.getByLabel('设备路径').inputValue()) === '/sdcard')
+  await text('存储').click()
+  await until(async () => (await panel.getByLabel('设备路径').inputValue()) === '/')
+  await panel.getByTitle('列表视图').click()
+  await text('权限').waitFor()
+  await text('A.txt').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '重命名' }).click()
+  assert.equal(await dialog().locator('input').inputValue(), 'A.txt')
+  await page.keyboard.press('Escape')
+  await panel.getByTitle('预览', { exact: true }).click()
+  await page.reload()
+  await nav('ADB 管理')
+  await page.getByLabel('选择设备').selectOption('review')
+  await tab('文件')
+  await text('权限').waitFor()
+  assert.equal(await panel.getByTitle('预览', { exact: true }).getAttribute('aria-pressed'), 'false')
+  await panel.getByTitle('预览', { exact: true }).click()
+  await panel.getByTitle('图标视图').click()
+})
+
+test('dropped files upload to the current path and the transfer panel tracks completion', async () => {
+  await tab('文件')
+  await text('A.txt').waitFor()
+  await panel.locator('.luna-path-bar-address').click()
+  const address = panel.getByLabel('设备路径')
+  await address.fill(remote)
+  await address.press('Enter')
+  await until(async () => (await read('commands')).includes("cd '" + remote + "'"))
+  await panel.getByTitle('传输', { exact: true }).click()
+  await write('drop1.txt', 'first')
+  await write('drop2.txt', 'second')
+  await dropFiles(['drop1.txt', 'drop2.txt'])
+  await panel.getByText(/上传完成/).waitFor()
+  assert.equal(await read('device/drop1.txt'), 'first')
+  assert.equal(await read('device/drop2.txt'), 'second')
+  const transfers = panel.locator('.device-transfers')
+  assert.equal(await transfers.getByText('完成', { exact: true }).count(), 2)
+  await panel.getByTitle('后退').click()
+  await until(async () => (await address.inputValue()) === '/')
+  await transfers.getByRole('button', { name: '打开设备目录 ' + remote + '/drop1.txt' }).click()
+  await until(async () => (await address.inputValue()) === remote)
+  await panel.getByTitle('传输', { exact: true }).click()
+})
+
+test('directory download is exclusive and does not follow nested symlinks', async () => {
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+  }, dir)
+  try {
+    await write('listing', '81b4|10|20|./one.txt\na1ff|10|20|./link\n')
+    await run('review', 'pullFolder', '/sdcard/exported')
+    assert.deepEqual(await readdir(file('exported')), ['one.txt'])
+    assert.equal(await read('exported/one.txt'), 'downloaded')
+    await assert.rejects(run('review', 'pullFolder', '/sdcard/exported'))
+  } finally {
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+    }, file(source))
+  }
+})
+
+test('image preview loads from the selected device and releases its media URL', async () => {
+  await write(
+    'sample.png',
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+      'base64'
+    )
+  )
+  await write('listing', '81b4|68|20|./sample.png\n81b4|20|20|./A.txt\n')
+  await tab('文件')
+  await text('sample.png').click()
+  await page.waitForFunction(() => document.querySelector('.device-preview img')?.naturalWidth === 1)
+  const url = await panel.locator('.device-preview img').first().getAttribute('src')
+  assert.match(url, /^hitools-media:/)
+  await text('A.txt').click()
+  await panel
+    .locator('.device-preview')
+    .getByText(/A\.txt/)
+    .waitFor()
+  assert.equal(await app.evaluate(async ({ net }, url) => (await net.fetch(url)).status, url), 404)
+})
+
+test('media preview streams byte ranges and renders PDF, video and audio controls', async () => {
+  await write('listing', ['pdf', 'wav', 'webm'].map((ext) => '81b4|1200|20|./sample.' + ext + '\n').join(''))
+  const pdf = await app.evaluate(async ({ BrowserWindow }) =>
+    (await BrowserWindow.getAllWindows()[0].webContents.printToPDF({})).toString('base64')
+  )
+  await write('sample.pdf', Buffer.from(pdf, 'base64'))
+  const wave = Buffer.alloc(16044)
+  wave.write('RIFF')
+  wave.writeUInt32LE(wave.length - 8, 4)
+  wave.write('WAVEfmt ', 8)
+  wave.writeUInt32LE(16, 16)
+  wave.writeUInt16LE(1, 20)
+  wave.writeUInt16LE(1, 22)
+  wave.writeUInt32LE(8000, 24)
+  wave.writeUInt32LE(16000, 28)
+  wave.writeUInt16LE(2, 32)
+  wave.writeUInt16LE(16, 34)
+  wave.write('data', 36)
+  wave.writeUInt32LE(16000, 40)
+  await write('sample.wav', wave)
+  const video = await page.evaluate(async () => {
+    const c = document.createElement('canvas')
+    const stream = c.captureStream(10)
+    const rec = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8' })
+    const bytes = new Promise(
+      (resolve) =>
+        (rec.ondataavailable = async (e) => resolve(Array.from(new Uint8Array(await e.data.arrayBuffer()))))
+    )
+    rec.start()
+    for (let i = 0; i < 4; i++) {
+      c.getContext('2d').fillRect(0, 0, 10 + i, 20)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    rec.stop()
+    stream.getTracks().forEach((t) => t.stop())
+    return bytes
+  })
+  await write('sample.webm', Buffer.from(video))
+  await tab('文件')
+  await text('sample.pdf').click()
+  const iframe = panel.locator('iframe')
+  await iframe.waitFor()
+  const url = await iframe.getAttribute('src')
+  const result = await app.evaluate(async ({ net }, url) => {
+    const res = await net.fetch(url, { headers: { Range: 'bytes=1-3' } })
+    return [res.status, await res.text()]
+  }, url)
+  assert.deepEqual(result, [206, 'PDF'])
+  await until(async () => page.frames().some((frame) => frame.url().startsWith('chrome-extension://')))
+  await text('sample.webm').click()
+  await page.waitForFunction(() => document.querySelector('.device-preview video')?.videoWidth > 0)
+  await text('sample.wav').click()
+  await panel.locator('.luna-music-player').waitFor()
+  await panel.locator('.luna-music-visualizer canvas').waitFor()
+  await until(async () => (await read('commands')).includes("exec 3< '/sample.wav'"))
+})
+
+test('folder uploads preserve nested paths, empty directories and existing targets', async () => {
+  await mkdir(file('album/empty'), { recursive: true })
+  await mkdir(file('album/photos'))
+  await write('album/photos/name with spaces.txt', 'contents')
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+  }, file('album'))
+  try {
+    await upload()
+    assert.deepEqual(await readdir(file('device/album/empty')), [])
+    assert.equal(await read('device/album/photos/name with spaces.txt'), 'contents')
+    await assert.rejects(upload())
+    assert.equal(await read('device/album/photos/name with spaces.txt'), 'contents')
+  } finally {
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+    }, file(source))
+  }
+})
+
+test('first visit to Files restores previously completed APK exports', async () => {
+  await saveToOutput()
+  await tab('应用')
+  await text('First').click()
+  await button('导出 APK').click()
+  await panel.getByText(/已保存/).waitFor()
+  await tab('文件')
+  await text('A.txt').waitFor()
+  const toggle = panel.getByTitle('传输', { exact: true })
+  if ((await toggle.getAttribute('aria-pressed')) === 'false') await toggle.click()
+  const table = panel.getByRole('table', { name: '文件传输' })
+  await table.getByRole('button', { name: '在文件夹中显示 ' + file('output') }).waitFor()
+  assert.equal(await table.locator('tbody tr').count(), 1)
+  await toggle.click()
+})
+test('compact transfer rows reveal only finished download destinations', async () => {
+  await tab('文件')
+  await text('A.txt').waitFor()
+  const toggle = panel.getByTitle('传输', { exact: true })
+  await toggle.click()
+  const table = panel.getByRole('table', { name: '文件传输' })
+  await app.evaluate(({ shell }) => {
+    globalThis.originalReveal = shell.showItemInFolder
+    shell.showItemInFolder = (path) => {
+      globalThis.revealed = path
+    }
+  })
+  try {
+    for (const name of ['d.png', 'e4.png']) {
+      await app.evaluate(({ dialog }, filePath) => {
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+      }, file(name))
+      await run('review', 'pull', '/sdcard/' + name, '14336')
+    }
+    await table.getByText('完成', { exact: true }).nth(1).waitFor()
+    assert.equal((await table.locator('thead tr').boundingBox()).height, 22)
+    assert.deepEqual(
+      await table.locator('tbody tr').evaluateAll((rows) => rows.map((row) => row.offsetHeight)),
+      [26, 26]
+    )
+    const reveal = table.getByRole('button', { name: '在文件夹中显示 ' + file('d.png') })
+    if (process.env.HITOOLS_SHOTS) {
+      if (await page.getByTitle('切换到深色').count()) await page.getByTitle('切换到深色').click()
+      await reveal.hover()
+      await page.waitForTimeout(300)
+      await table.screenshot({ path: 'release/transfer-rows.png', scale: 'css' })
+    }
+    await reveal.click()
+    await until(async () => (await app.evaluate(() => globalThis.revealed)) === file('d.png'))
+    await assert.rejects(run('review', 'revealDownload', file('e4.png')), /找不到这条下载记录/)
+    await rm(file('e4.png'))
+    await table.getByRole('button', { name: '在文件夹中显示 ' + file('e4.png') }).press('Enter')
+    await panel.getByText('下载文件已移动或删除').waitFor()
+    await saveToOutput()
+    await write('local-race')
+    await assert.rejects(run('review', 'pull', '/sdcard/failed.txt'))
+    await table.getByText('失败', { exact: true }).waitFor()
+    assert.equal(await table.getByRole('button').count(), 2)
+    assert.equal(await app.evaluate(() => globalThis.revealed), file('d.png'))
+  } finally {
+    await app.evaluate(({ shell }) => {
+      shell.showItemInFolder = globalThis.originalReveal
+    })
+    await toggle.click()
+  }
+})
+
+test('long file list stays at the last row with the transfer panel open', async () => {
+  const count = 300
+  const name = (i) => 'Camera_' + String(i).padStart(4, '0') + '.jpg'
+  await write(
+    'listing',
+    Array.from({ length: count }, (_, i) => '81b4|1500000|1774500000|./' + name(i) + '\n').join('')
+  )
+  await tab('文件')
+  await panel.getByTitle('列表视图').click()
+  await panel.getByTitle('传输', { exact: true }).click()
+  await saveToOutput()
+  await run('review', 'pull', '/sdcard/DCIM/' + name(0), '1500000')
+  await panel.locator('.device-transfers').getByText('完成', { exact: true }).waitFor()
+  const grid = panel.locator('.device-list .luna-data-grid-data-container')
+  await grid.getByText(name(0), { exact: true }).waitFor()
+  await delay(200)
+  const metrics = await grid.evaluate(async (el) => {
+    const samples = []
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+    function measure() {
+      const rows = el.querySelectorAll('tr.luna-data-grid-node')
+      const last = rows[rows.length - 1]
+      return {
+        top: el.scrollTop,
+        height: el.scrollHeight,
+        row: last.offsetHeight,
+        last: last.cells[0].textContent,
+        gap: Math.round(el.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom)
+      }
+    }
+    // Keep scrolling against the bottom, then observe both the immediate and delayed redraw.
+    for (let i = 0; i < 36; i++) {
+      if (i < 10) el.scrollTop = el.scrollHeight
+      await frame()
+      if (i >= 6) samples.push(measure())
+    }
+    return samples.filter((m, i) => !i || JSON.stringify(m) !== JSON.stringify(samples[i - 1]))
+  })
+  assert.equal(metrics.at(-1).last, name(count - 1))
+  assert.ok(Math.abs(metrics.at(-1).gap) <= 1, JSON.stringify(metrics))
+  assert.equal(metrics.length, 1, JSON.stringify(metrics))
+  await panel.getByTitle('传输', { exact: true }).click()
+  await panel.getByTitle('图标视图').click()
+})
+
+test('file sort arrow follows the active column and direction', async () => {
+  await write('listing', '81b4|1024|180|./B.jpg\n81a4|512|100|./A.txt\n')
+  await tab('文件')
+  await panel.getByTitle('列表视图').click()
+  const grid = panel.locator('.device-list .luna-data-grid')
+  if (process.env.HITOOLS_SHOTS && (await page.getByTitle('切换到深色').count())) {
+    await page.getByTitle('切换到深色').click()
+  }
+  const first = grid.locator('tr.luna-data-grid-node td:first-child').first()
+  await first.waitFor()
+  const headers = grid.locator('th.luna-data-grid-sortable')
+  const visible = grid.locator('th [class*="icon-caret-"]:visible')
+  assert.equal(await headers.count(), 5)
+  for (const column of ['name', 'mode', 'mtime', 'type', 'size']) {
+    const header = grid.locator('th[data-id="' + column + '"]')
+    for (const direction of ['up', 'down']) {
+      await header.click()
+      const arrow = header.locator('.luna-data-grid-icon-caret-' + direction)
+      await arrow.waitFor()
+      assert.equal(await visible.count(), 1)
+      const cell = await header.boundingBox()
+      const icon = await arrow.boundingBox()
+      const inset = cell.x + cell.width - icon.x - icon.width
+      assert.ok(inset >= 0 && inset <= 8, column + ' arrow is outside the active header')
+      assert.ok(Math.abs(icon.y + icon.height / 2 - cell.y - cell.height / 2) <= 1)
+      if (column === 'name') {
+        await until(async () => (await first.innerText()) === (direction === 'up' ? 'A.txt' : 'B.jpg'))
+        if (process.env.HITOOLS_SHOTS)
+          await grid
+            .locator('.luna-data-grid-header-container')
+            .screenshot({ path: 'release/sort-' + direction + '.png', scale: 'css' })
+      }
+    }
+  }
+  await panel.getByTitle('图标视图').click()
+})
+
+test('applications show 50 at a time and restrict operations until the Android user is verified', async () => {
+  const rows = Array.from(
+    { length: 50 },
+    (_, i) =>
+      'APP ' +
+      JSON.stringify({
+        id: 'dev.row' + i,
+        key: 'rev' + i,
+        label: 'Item ' + i,
+        enabled: true,
+        system: false,
+        icon: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XwN6AAAAAElFTkSuQmCC'
+      })
+  )
+  await write('packages', rows.join('\n') + '\n')
+  try {
+    await hold(() => tab('应用'))
+    await text('Item 0').waitFor()
+    assert.equal(await panel.locator('.luna-icon-list-item').count(), 50)
+    assert.equal(await button('安装 APK').isDisabled(), true)
+    await tab('概览')
+    await tab('应用')
+    await text('Item 0').click()
+    await button('应用信息').click()
+    await dialog().getByText('dev.row0').waitFor()
+    await page.keyboard.press('Escape')
+    assert.equal(await button('卸载').isDisabled(), true)
+  } finally {
+    await release()
+  }
+  await text('Last').waitFor()
+  assert.equal((await read('commands')).match(/^query 0 user$/gm)?.length, 1)
+  await button('刷新').click()
+  await until(async () => (await read('known-keys')).includes('rev49'))
+  await text('Last').waitFor()
+  await write('user', '10')
+  await button('刷新').click()
+  await panel
+    .getByRole('status')
+    .getByText(/用户 10/)
+    .waitFor()
+  assert.equal((await read('known-keys')).trim(), '')
+})
+test('applications zoom, launch on double click and remember grid size, system filter and table columns', async () => {
+  await tab('应用')
+  const fallback = panel.locator('.luna-icon-list-icon img').first()
+  await fallback.evaluate((img) => img.decode())
+  assert.ok(await fallback.evaluate((img) => img.naturalWidth > 0))
+  const toolbar = panel.locator('.adb-bar').first()
+  const zoomIn = toolbar.getByTitle('放大图标')
+  const zoomOut = toolbar.getByTitle('缩小图标')
+  assert.deepEqual(
+    await toolbar
+      .locator('button[title]')
+      .evaluateAll((buttons) => buttons.slice(-4).map((button) => button.title)),
+    ['放大图标', '缩小图标', '列表视图', '图标视图']
+  )
+  if (process.env.HITOOLS_SHOTS) await toolbar.screenshot({ path: 'release/zoom-toolbar.png', scale: 'css' })
+  await zoomIn.click()
+  const width = () =>
+    panel
+      .locator('.luna-icon-list-icon img')
+      .first()
+      .evaluate((el) => el.clientWidth)
+  await until(async () => (await width()) === 58)
+  await zoomOut.click()
+  await until(async () => (await width()) === 46)
+  await text('First').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '还原图标大小' }).click()
+  await until(async () => (await width()) === 48)
+  await zoomIn.click()
+  await until(async () => (await width()) === 58)
+  await text('First').dblclick()
+  await until(async () => (await read('mutations')).includes('am start'))
+  await delay(300)
+  assert.equal(await dialog().count(), 0)
+  assert.equal((await read('mutations')).trim().split('\n').length, 1)
+  await panel.getByLabel('系统应用').check()
+  await text('First').waitFor()
+  await panel.getByTitle('列表视图').click()
+  assert.ok(await zoomIn.isDisabled())
+  assert.ok(await zoomOut.isDisabled())
+  await text('名称').click()
+  await text('名称').click()
+  await panel.locator('th .luna-data-grid-icon-caret-down:visible').waitFor()
+  await until(async () =>
+    (await panel.locator('tr.luna-data-grid-node').first().innerText()).includes('Second')
+  )
+  await text('包名').click({ button: 'right' })
+  await page.locator('.luna-menu').getByText('数据大小', { exact: true }).click()
+  await text('数据大小').waitFor()
+  await text('dev.a').click()
+  await button('应用信息').click()
+  await dialog().getByText('dev.a').waitFor()
+  await page.keyboard.press('Escape')
+  await page.reload()
+  await nav('ADB 管理')
+  await page.getByLabel('选择设备').selectOption('review')
+  await tab('应用')
+  await text('数据大小').waitFor()
+  assert.equal(await panel.getByLabel('系统应用').isChecked(), true)
+  await panel.getByTitle('图标视图').click()
+  await text('First').waitFor()
+  assert.equal(await width(), 58)
+  await panel.getByPlaceholder('过滤名称或包名').fill('dev.b')
+  await text('Second').waitFor()
+  assert.equal(await text('First').count(), 0)
+})
+test('applications install only dropped APK files in order with an explicit user', async () => {
+  await write('one.apk', 'one')
+  await write('two.APK', 'two')
+  await tab('应用')
+  await text('First').waitFor()
+  await dropFiles(['one.apk', source, 'two.APK'])
+  await panel.getByText(/已安装 2/).waitFor()
+  // Installation schedules an inventory refresh. Finish it before the next test resets the ADB log.
+  await until(async () => (await read('commands')).match(/^query 0 (user|all)$/gm)?.length === 2)
+  await until(() => button('安装 APK').isEnabled())
+  const commands = (await read('commands')).split('\n').filter((cmd) => cmd.startsWith('install '))
+  assert.deepEqual(
+    commands,
+    ['one.apk', 'two.APK'].map((name) => 'install -r --user 0 ' + file(name))
+  )
+})
+
+test('applications keep the service and scroll position, with no rescan on tab return', async () => {
+  const rows = Array.from(
+    { length: 120 },
+    (_, i) => 'APP ' + JSON.stringify({ id: 'dev.row' + i, label: 'Item ' + i, enabled: true, system: false })
+  )
+  await write('packages', rows.join('\n') + '\n')
+  await tab('应用')
+  await text('Last').waitFor()
+  const grid = panel.locator('.luna-icon-list')
+  await grid.evaluate((el) => (el.scrollTop = 250))
+  const before = await read('commands')
+  await tab('概览')
+  await tab('应用')
+  await until(
+    async () =>
+      (await read('commands')).split('am get-current-user').length >
+      before.split('am get-current-user').length
+  )
+  assert.equal(await grid.evaluate((el) => el.scrollTop), 250)
+  assert.equal((await read('commands')).match(/^query /gm)?.length, 1)
+  await button('刷新').click()
+  await until(async () => (await read('commands')).match(/^query /gm)?.length === 2)
+  await text('Last').waitFor()
+  const commands = await read('commands')
+  assert.equal(commands.match(/app_process/g)?.length, 1)
+  assert.equal(commands.match(/push .*\.dex/g)?.length, 1)
+  assert.equal(commands.match(/dumpsys diskstats/g)?.length, 2)
+})
+test('applications detect an Android user change on return and isolate owner storage', async () => {
+  await tab('应用')
+  await text('First').waitFor()
+  await panel.getByTitle('列表视图').click()
+  await panel.getByRole('cell', { name: '10M', exact: true }).waitFor()
+  await text('dev.a').click({ button: 'right' })
+  await page.keyboard.press('Escape')
+  await tab('概览')
+  await write('user', '10')
+  await tab('应用')
+  await panel
+    .getByRole('status')
+    .getByText(/用户 10/)
+    .waitFor()
+  await text('dev.b').waitFor()
+  assert.equal(await text('10M').count(), 0)
+  assert.equal(await button('卸载').isDisabled(), true)
+  const commands = await read('commands')
+  assert.equal(commands.match(/dumpsys diskstats/g)?.length, 1)
+  assert.match(commands, /query 10 user/)
+})
+test('applications fall back when the service exits and reconnect on refresh', async () => {
+  await write('service-error')
+  await tab('应用')
+  await text('dev.a').waitFor()
+  await rm(file('service-error'))
+  await button('刷新').click()
+  await text('First').waitFor()
+  assert.equal((await read('commands')).match(/app_process/g)?.length, 2)
+})
+
+test('application grid and sorted list select without opening details and support multiple selections', async () => {
+  const rows = Array.from(
+    { length: 12 },
+    (_, i) => 'APP ' + JSON.stringify({ id: 'dev.item' + i, label: 'App ' + i, enabled: true, system: false })
+  )
+  await write('packages', rows.join('\n') + '\n')
+  await tab('应用')
+  await text('Last').waitFor()
+  if (process.env.HITOOLS_SHOTS && (await page.getByTitle('切换到深色').count())) {
+    await page.getByTitle('切换到深色').click()
+  }
+  const mods = { modifiers: ['ControlOrMeta'] }
+  const range = { modifiers: ['Shift'] }
+  const status = panel.getByRole('status')
+  const icons = panel.locator('.luna-icon-list-item[aria-selected=true]')
+  const selected = panel.locator('tr.luna-data-grid-selected')
+  const shot = async (name) => {
+    if (process.env.HITOOLS_SHOTS)
+      await panel.screenshot({ path: 'release/selection-' + name + '.png', scale: 'css' })
+  }
+  await text('App 1').click()
+  await delay(320)
+  assert.equal(await dialog().count(), 0)
+  assert.equal(await icons.count(), 1)
+  assert.equal(await icons.first().evaluate((el) => getComputedStyle(el, '::after').content), 'none')
+  await text('App 1').click()
+  assert.equal(await icons.count(), 0)
+  assert.equal(await button('应用信息').isDisabled(), true)
+  await text('App 1').click()
+  assert.equal(await button('应用信息').isEnabled(), true)
+  await text('App 4').click(mods)
+  assert.equal(await icons.count(), 2)
+  await status.getByText(/已选中 2 个应用/).waitFor()
+  assert.equal(await button('卸载').isEnabled(), true)
+  assert.equal(await button('应用信息').isDisabled(), true)
+  await text('App 4').click(mods)
+  assert.equal(await icons.count(), 1)
+  await text('App 3').click(range)
+  assert.equal(await icons.count(), 3)
+  await text('App 6').click(mods)
+  await shot('icons')
+  await text('App 2').click()
+  assert.deepEqual(await icons.allTextContents().then((labels) => labels.map((label) => label.trim())), [
+    'App 1',
+    'App 3',
+    'App 6'
+  ])
+  await text('App 2').click(mods)
+  await text('App 2').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /复制选中包名（4）/ }).waitFor()
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('ControlOrMeta+a')
+  await until(async () => (await icons.count()) === 13)
+  await page.keyboard.press('Escape')
+  assert.equal(await icons.count(), 0)
+  await text('App 2').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '应用信息' }).click()
+  await dialog().getByText('dev.item2', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await panel.getByTitle('列表视图').click()
+  await text('名称').click()
+  await text('名称').click()
+  await until(async () =>
+    (await panel.locator('tr.luna-data-grid-node').first().innerText()).includes('Last')
+  )
+  await text('App 9').click()
+  await delay(320)
+  assert.equal(await dialog().count(), 0)
+  await text('App 9').click()
+  assert.equal(await selected.count(), 0)
+  assert.equal(await button('应用信息').isDisabled(), true)
+  await text('App 9').click()
+  await text('App 7').click(range)
+  assert.equal(await selected.count(), 3)
+  await text('App 3').click(mods)
+  assert.equal(await selected.count(), 4)
+  await status.getByText(/已选中 4 个应用/).waitFor()
+  await shot('list')
+  await text('App 8').click()
+  await delay(250)
+  assert.deepEqual(await selected.locator('td:first-child').allInnerTexts(), ['App 9', 'App 7', 'App 3'])
+  await text('App 8').click(mods)
+  await text('App 7').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /复制选中包名（4）/ }).waitFor()
+  await page.keyboard.press('Escape')
+  await text('App 3').click(mods)
+  assert.equal(await selected.count(), 3)
+  await panel.getByPlaceholder('过滤名称或包名').fill('dev.item9')
+  await until(async () => (await selected.count()) === 1)
+  await button('应用信息').click()
+  await dialog().getByText('dev.item9', { exact: true }).waitFor()
+  assert.equal(await read('mutations'), '')
+})
+
+test('application list double click still launches exactly once', async () => {
+  await tab('应用')
+  await text('First').waitFor()
+  await panel.getByTitle('列表视图').click()
+  await text('dev.a').dblclick()
+  await until(async () => (await read('mutations')).includes('am start'))
+  await delay(300)
+  assert.equal((await read('mutations')).trim().split('\n').length, 1)
+  assert.equal(await dialog().count(), 0)
+})
+
+async function selectPair() {
+  await tab('应用')
+  await text('First').click()
+  await text('Second').click({ modifiers: ['ControlOrMeta'] })
+  await panel
+    .getByRole('status')
+    .getByText(/已选中 2 个应用/)
+    .waitFor()
+}
+test('opening Processes during a batch cannot invalidate the confirmed application list', async () => {
+  await selectPair()
+  await write('delay-action')
+  try {
+    await button('停止').click()
+    await until(async () => (await readdir(dir)).includes('doing'))
+    await tab('进程')
+    await text('First').waitFor()
+    assert.match(await read('commands'), /query 0 all/)
+  } finally {
+    await rm(file('delay-action'), { force: true })
+  }
+  await tab('应用')
+  await panel.getByText(/强制停止成功 2 \/ 2/).waitFor()
+  assert.deepEqual((await read('mutations')).trim().split('\n'), [
+    'am force-stop --user 0 dev.a',
+    'am force-stop --user 0 dev.b'
+  ])
+})
+test('batch toolbar runs launch, stop, disable, enable, clear and uninstall on the selected Android user', async () => {
+  await write('user', '10')
+  await selectPair()
+  assert.ok(await button('应用信息').isDisabled())
+  for (const [name, status] of [
+    ['启动', '启动'],
+    ['停止', '强制停止'],
+    ['禁用', '禁用'],
+    ['启用', '启用'],
+    ['清除数据', '清除数据'],
+    ['卸载', '卸载']
+  ]) {
+    await button(name).click()
+    await panel
+      .getByRole('status')
+      .getByText(new RegExp(status + '成功 2 / 2'))
+      .waitFor()
+    if (name === '禁用') assert.equal(await button('启动').isDisabled(), true)
+  }
+  const commands = (await read('mutations')).trim().split('\n')
+  assert.equal(commands.length, 12)
+  for (const pkg of ['dev.a', 'dev.b']) {
+    assert.ok(commands.some((cmd) => cmd.startsWith('am start --user 10 ') && cmd.includes(pkg + '/.Main')))
+    for (const cmd of ['am force-stop', 'pm disable-user', 'pm enable', 'pm clear', 'pm uninstall']) {
+      assert.ok(commands.includes(cmd + ' --user 10 ' + pkg))
+    }
+  }
+  assert.equal(await panel.locator('.luna-icon-list-item').count(), 0)
+})
+test('batch confirmation lists targets once, cancellation and unknown packages cannot mutate devices', async () => {
+  await selectPair()
+  await app.evaluate(({ dialog }) => {
+    globalThis.confirmations = []
+    dialog.showMessageBox = async (_, opts) => {
+      globalThis.confirmations.push(opts)
+      return { response: 1 }
+    }
+  })
+  try {
+    await button('卸载').click()
+    await until(async () => await app.evaluate(() => globalThis.confirmations.length === 1))
+    const [opts] = await app.evaluate(() => globalThis.confirmations)
+    assert.match(opts.detail, /dev\.a/)
+    assert.match(opts.detail, /dev\.b/)
+    assert.equal(opts.defaultId, 1)
+    await until(async () => await button('卸载').isEnabled())
+    await assert.rejects(
+      page.evaluate(() =>
+        window.desktop.adb.runPackages('review', '0', 'uninstall', ['dev.a', 'dev.unknown'])
+      )
+    )
+    assert.equal(await read('mutations'), '')
+    assert.equal(await app.evaluate(() => globalThis.confirmations.length), 1)
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 0 })
+      delete globalThis.confirmations
+    })
+  }
+})
+test('batch stops before the next app when the Android user changes', async () => {
+  await write('switch-after-first')
+  await selectPair()
+  await button('清除数据').click()
+  await dialog()
+    .getByText(/已中止剩余 1 项操作/)
+    .waitFor()
+  assert.equal((await read('mutations')).trim(), 'pm clear --user 0 dev.a')
+  await page.keyboard.press('Escape')
+  await until(async () => (await read('commands')).includes('query 10 user'))
+  await text('First').waitFor()
+  assert.ok(await button('清除数据').isDisabled())
+  assert.equal(await panel.locator('[aria-selected=true]').count(), 0)
+})
+test('batch reports a failed package and still processes the others, preserving mixed states', async () => {
+  await write('fail-first')
+  await selectPair()
+  await button('禁用').click()
+  await dialog()
+    .getByText(/dev.a.*protected/)
+    .waitFor()
+  await page.keyboard.press('Escape')
+  assert.ok(await button('启用').isEnabled())
+  assert.ok(await button('禁用').isEnabled())
+  await button('启用').click()
+  await panel
+    .getByRole('status')
+    .getByText(/启用成功 1 \/ 1 个应用，跳过 1 个/)
+    .waitFor()
+  assert.equal(
+    (await read('mutations')).trim(),
+    'pm disable-user --user 0 dev.a\npm disable-user --user 0 dev.b\npm enable --user 0 dev.b'
+  )
+})
+test('batch APK export chooses one directory and keeps an existing file', async () => {
+  await selectPair()
+  await write('First-dev.a-1.0.apk', 'original apk')
+  await app.evaluate(({ dialog }, dir) => {
+    globalThis.oldOpen = dialog.showOpenDialog
+    globalThis.folders = 0
+    dialog.showOpenDialog = async () => {
+      globalThis.folders++
+      return { canceled: false, filePaths: [dir] }
+    }
+  }, dir)
+  try {
+    await button('导出 APK').click()
+    await dialog()
+      .getByText(/dev.a.*已保留原文件/)
+      .waitFor()
+    assert.equal(await read('First-dev.a-1.0.apk'), 'original apk')
+    assert.equal(await read('Second-dev.b.apk'), 'downloaded')
+    assert.equal(await app.evaluate(() => globalThis.folders), 1)
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showOpenDialog = globalThis.oldOpen
+      delete globalThis.oldOpen
+      delete globalThis.folders
+    })
+  }
+})
+
+test('a reused wireless address cannot receive the rest of a confirmed batch', async () => {
+  await write('wireless')
+  const address = '192.168.0.3:5555'
+  await page.getByLabel('选择设备').selectOption(address, { timeout: 8500 })
+  await selectPair()
+  await write('delay-action')
+  try {
+    await button('停止').click()
+    await until(async () => (await readdir(dir)).includes('doing'))
+    await write('next-device')
+    // Even before the next scan, ADB must target the original transport, never the new phone.
+    await rm(file('delay-action'))
+    await dialog()
+      .getByText(/已中止剩余 1 项操作/)
+      .waitFor()
+    assert.equal((await read('mutations')).trim(), 'am force-stop --user 0 dev.a')
+    // Same serial, model and Android user. Only the transport ID changed.
+    await page.getByText(/设备连接已变化，已重置/).waitFor({ timeout: 8500 })
+    await dialog().waitFor({ state: 'hidden', timeout: 8500 })
+    await text('First').waitFor()
+    assert.equal(await button('停止').isDisabled(), true)
+    assert.equal((await read('commands')).match(/query 0 user/g)?.length, 2)
+    await page.getByRole('button', { name: '查看结果' }).click()
+    assert.ok((await dialog().innerText()).includes(address))
+    assert.match(await dialog().innerText(), /已完成\s+dev.a/)
+    await page.keyboard.press('Escape')
+  } finally {
+    await rm(file('delay-action'), { force: true })
+  }
+})
+
+test('interrupted installs report completed files and reload the current user', async () => {
+  await tab('应用')
+  await text('First').waitFor()
+  await write('switch-install')
+  await app.evaluate(({ dialog }, dir) => {
+    globalThis.oldOpen = dialog.showOpenDialog
+    dialog.showOpenDialog = async () => ({
+      canceled: false,
+      filePaths: [dir + '/first.apk', dir + '/second.apk']
+    })
+  }, dir)
+  try {
+    await button('安装 APK').click()
+    await dialog()
+      .getByText(/已中止剩余 1 项安装/)
+      .waitFor()
+    assert.match(await dialog().innerText(), /已完成\s+first.apk/)
+    assert.match(await dialog().innerText(), /已安装 1 \/ 2/)
+    await until(async () => (await read('commands')).includes('query 10 user'))
+    assert.equal((await read('commands')).match(/^install /gm)?.length, 1)
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showOpenDialog = globalThis.oldOpen
+      delete globalThis.oldOpen
+    })
+  }
+})
+
+test('download size mismatch preserves the original file and reports actual bytes', async () => {
+  await saveToOutput()
+  await write('output', 'original')
+  await assert.rejects(run('review', 'pull', '/sdcard/changing.txt', '14336'), /下载大小/)
+  const [record] = await run('review', 'transfers')
+  assert.equal(record.status, '失败')
+  assert.equal(record.done, 10)
+  assert.equal(await read('output'), 'original')
+})
+
+test('Escape preserves the exact committed path including trailing spaces', async () => {
+  await write('listing', '41ed|4096|99|./space \n')
+  await tab('文件')
+  await panel.getByTitle('图标视图').click()
+  await panel.locator('.luna-icon-list-name-wrapper').first().dblclick()
+  const input = panel.getByLabel('设备路径')
+  await until(async () => (await input.inputValue()) === '/space ')
+  await panel.locator('.luna-path-bar-address').click({ position: { x: 320, y: 10 } })
+  await input.fill('/cancel-this')
+  await page.keyboard.press('Escape')
+  await input.waitFor({ state: 'hidden' })
+  assert.equal(await input.inputValue(), '/space ')
+  assert.doesNotMatch(await read('commands'), /cd '\/space'|cancel-this/)
+})
+
+test('an offscreen child does not discard a valid layout', async () => {
+  const xml = await captureFixture()
+  await write('display', 'Display: mDisplayId=0\n cur=360x640\n mRotation=0\n')
+  await write('hierarchy.xml', xml.replace('[0,0][100,38]', '[0,610][100,660]'))
+  await tab('布局')
+  await until(() => button('保存 XML').isEnabled())
+  assert.equal((await read('commands')).match(/screencap/g)?.length, 1)
+})
+
+test('screenshot export errors remain visible alongside layout errors', async () => {
+  await captureFixture()
+  await write('legacy-layout')
+  await write('layout-busy')
+  await tab('布局')
+  await panel.getByText(/截图已更新/).waitFor()
+  await app.evaluate(({ dialog }) => {
+    globalThis.oldSave = dialog.showSaveDialog
+    dialog.showSaveDialog = async () => {
+      throw Error('SAVE_DENIED')
+    }
+  })
+  try {
+    await button('保存截图').click()
+    await panel.getByText(/SAVE_DENIED/).waitFor()
+    await panel.getByText(/截图已更新/).waitFor()
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showSaveDialog = globalThis.oldSave
+      delete globalThis.oldSave
+    })
+  }
+})
+
+test('clear checkpoints logs received immediately before the render timer fires', async () => {
+  await write('waitlog')
+  const next = logPacket('preclear')
+  next.writeUInt32LE(266123457, 16)
+  await write('delayed-log', next)
+  await tab('日志')
+  await text('preserved').waitFor()
+  await page.evaluate(() => {
+    const off = window.desktop.adb.subscribe((data) => {
+      if (data.entries?.some((e) => e.message === 'preclear')) {
+        document.querySelector('.device-logs button[title="清屏"]').click()
+        off()
+      }
+    })
+  })
+  await rm(file('waitlog'))
+  await panel.getByText('0 / 0 条').waitFor()
+  await button('暂停').click()
+  const fresh = logPacket('afterclear')
+  fresh.writeUInt32LE(266123458, 16)
+  await write('initial-log', next)
+  await write('new-log', fresh)
+  await button('继续').click()
+  await text('afterclear').waitFor()
+  assert.equal(await text('preclear').count(), 0)
+  assert.match(await panel.locator('.log-status').innerText(), /1 \/ 1 条/)
+})
+
+test('filtering after log rollover removes all stale rows from the viewport', async () => {
+  await tab('日志')
+  await text('preserved').waitFor()
+  await button('暂停').click()
+  const packets = Array.from({ length: 12000 }, (_, i) => {
+    const p = logPacket('seq-' + i)
+    p.writeUInt32LE(266123457 + i, 16)
+    return p
+  })
+  await write('new-log', Buffer.concat(packets))
+  await button('继续').click()
+  await text('seq-11999').waitFor({ timeout: 10000 })
+  await button('暂停').click()
+  await panel.getByPlaceholder('过滤', { exact: true }).fill('seq-11999')
+  await panel.getByText(/1 \/ 9\d+ 条/).waitFor()
+  const filtered = panel.locator('.adb-log .luna-virtual-list-items .luna-logcat-message')
+  await until(async () => (await filtered.count()) === 1)
+  assert.deepEqual(await filtered.allTextContents(), ['seq-11999'])
+})
+
+for (const marker of ['reassign', 'swap-hardware']) {
+  test('batch refuses a replaced device before the next scan: ' + marker, async () => {
+    await selectPair()
+    await write(marker)
+    await button('停止').click()
+    await dialog()
+      .getByText(/已中止剩余 1 项操作/)
+      .waitFor()
+    assert.equal((await read('mutations')).trim(), 'am force-stop --user 0 dev.a')
+    if (marker === 'swap-hardware') {
+      await page.getByText(/设备连接已变化，已重置/).waitFor({ timeout: 8500 })
+      await text('First').waitFor()
+      assert.equal(await button('停止').isDisabled(), true)
+    }
+  })
+}
+
+test('install stops when an ADB server recycles its transport ID', async () => {
+  await tab('应用')
+  await text('First').waitFor()
+  await write('reassign')
+  await app.evaluate(({ dialog }, dir) => {
+    globalThis.oldOpen = dialog.showOpenDialog
+    dialog.showOpenDialog = async () => ({
+      canceled: false,
+      filePaths: [dir + '/first.apk', dir + '/second.apk']
+    })
+  }, dir)
+  try {
+    await button('安装 APK').click()
+    await dialog()
+      .getByText(/已中止剩余 1 项安装/)
+      .waitFor()
+    assert.equal((await read('commands')).match(/^install /gm)?.length, 1)
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showOpenDialog = globalThis.oldOpen
+      delete globalThis.oldOpen
+    })
+  }
+})
+
+test('Root status follows the same device across a new transport', async () => {
+  await text('Review Phone').waitFor()
+  await write('reconnect-root')
+  await button('Root 模式').click()
+  await page.getByText(/已确认 ADB 处于 Root 模式/).waitFor()
+  await panel.getByTitle('Root 模式已开启').waitFor()
+  assert.equal((await read('commands')).match(/^root$/gm)?.length, 1)
+})
+
+test('batch APK export rejects short files even when only stat supplies the size', async () => {
+  await selectPair()
+  await write('partial-apk', 'bad')
+  const folder = file('short-apks')
+  await mkdir(folder)
+  await app.evaluate(({ dialog }, folder) => {
+    globalThis.oldOpen = dialog.showOpenDialog
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
+  }, folder)
+  try {
+    await button('导出 APK').click()
+    await dialog()
+      .getByText(/导出 APK成功 0 \/ 2/)
+      .waitFor()
+    assert.deepEqual(await readdir(folder), [])
+    assert.equal((await run('review', 'transfers')).filter((t) => t.status === '失败').length, 2)
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showOpenDialog = globalThis.oldOpen
+      delete globalThis.oldOpen
+    })
+  }
+})
+
+test('APK export refuses empty or short downloads without replacing a local file', async () => {
+  await saveToOutput()
+  await write('output', 'original apk')
+  await tab('应用')
+  await selectFirst()
+  for (const [i, data] of ['', 'short'].entries()) {
+    await write('partial-apk', data)
+    await button('导出 APK').click()
+    await until(
+      async () => (await run('review', 'transfers')).filter((t) => t.status === '失败').length === i + 1
+    )
+    assert.equal(await read('output'), 'original apk')
+  }
+  assert.doesNotMatch(await read('commands'), /stat -Lc %s .*base.apk/)
+  await assert.rejects(run('review', 'exportApk', 'dev.b', '0'), /下载大小/)
+  assert.match(await read('commands'), /stat -Lc %s .*base.apk/)
+  assert.equal(await read('output'), 'original apk')
+})
+
+test('blur and Enter preserve unmodified and newly entered spaces in folder names', async () => {
+  await tab('文件')
+  await text('A.txt').waitFor()
+  const input = panel.getByLabel('设备路径')
+  const edit = () => panel.locator('.luna-path-bar-address').click({ position: { x: 320, y: 10 } })
+  await edit()
+  await input.fill('/space ')
+  await input.press('Enter')
+  await input.waitFor({ state: 'hidden' })
+  assert.equal(await input.inputValue(), '/space ')
+  await edit()
+  await panel.getByPlaceholder('过滤', { exact: true }).click()
+  await input.waitFor({ state: 'hidden' })
+  assert.equal(await input.inputValue(), '/space ')
+  await edit()
+  await input.fill('/second  ')
+  await panel.getByPlaceholder('过滤', { exact: true }).click()
+  await input.waitFor({ state: 'hidden' })
+  assert.equal(await input.inputValue(), '/second  ')
+  const commands = await read('commands')
+  assert.match(commands, /cd '\/space '/)
+  assert.match(commands, /cd '\/second  '/)
+  assert.doesNotMatch(commands, /cd '\/space'|cd '\/second'/)
+})
+
+test('active log filter removes expired matches during automatic rollover', async () => {
+  const packets = Array.from({ length: 9999 }, (_, i) => {
+    const packet = logPacket((i < 800 || i === 9998 ? 'needle-' : 'normal-') + i)
+    packet.writeUInt32LE(266123456 + i, 16)
+    return packet
+  })
+  await write('initial-log', Buffer.concat(packets))
+  await write('waitlog')
+  const fresh = logPacket('different')
+  fresh.writeUInt32LE(266133456, 16)
+  await write('delayed-log', fresh)
+  await tab('日志')
+  await panel.getByPlaceholder('过滤', { exact: true }).fill('needle-')
+  await panel.getByText('801 / 9999 条').waitFor({ timeout: 12000 })
+  await text('needle-9998').waitFor()
+  await rm(file('waitlog'))
+  await panel.getByText('1 / 9091 条').waitFor()
+  const rows = panel.locator('.adb-log .luna-virtual-list-items .luna-logcat-message')
+  await until(async () => (await rows.count()) === 1)
+  assert.deepEqual(await rows.allTextContents(), ['needle-9998'])
+})
+
+for (const [action, marker] of [
+  ['delete', 'reused'],
+  ['clearLogs', 'reused'],
+  ['delete', 'new-hardware'],
+  ['clearLogs', 'late-swap']
+]) {
+  test(action + ' cancels when target changes at confirmation: ' + marker, async () => {
+    await duringConfirmation(marker, () =>
+      assert.rejects(run('review', action, '/sdcard/test.txt'), /设备连接|设备身份/)
+    )
+    assert.equal(await read('mutations'), '')
+    if (marker === 'reused') assert.doesNotMatch(await read('commands'), /rm (?:-r )?'\/sdcard|logcat -c/)
+  })
+}
+test('confirmed file deletion and log clearing run once on an unchanged phone', async () => {
+  await run('review', 'delete', '/sdcard/test.txt')
+  await run('review', 'clearLogs')
+  assert.equal((await read('mutations')).trim(), 'rm /sdcard/test.txt\nlogcat -c')
+})
+
+test('APK export checks the device again after the save picker', async () => {
+  await run('review', 'apps', 'user')
+  await app.evaluate(
+    ({ dialog }, [path, filePath]) => {
+      dialog.showSaveDialog = async () => {
+        process.getBuiltinModule('node:fs').writeFileSync(path, '')
+        return { canceled: false, filePath }
+      }
+    },
+    [file('reused'), file('output')]
+  )
+  try {
+    await assert.rejects(run('review', 'exportApk', 'dev.a', '0'), /设备连接/)
+    assert.doesNotMatch(await read('commands'), /^pull /m)
+  } finally {
+    await saveToOutput()
+  }
+})
+
+test('pause keeps the first process snapshot scoped to the original log stream', async () => {
+  await write('ps', '123 10001 u0_a1 10 00:00:00 dev.a\n')
+  const logs = panel.locator('.adb-log .luna-virtual-list-items .luna-logcat-message')
+  await hold(() => tab('日志'))
+  try {
+    await logs.first().waitFor()
+    await panel.getByTitle('暂停', { exact: true }).click()
+    await panel.getByTitle('继续', { exact: true }).waitFor()
+  } finally {
+    await release()
+  }
+  const pkg = panel.getByPlaceholder('包名', { exact: true })
+  await pkg.fill('dev.a')
+  await text('preserved').waitFor()
+  await write('ps', '123 10002 u0_a2 10 00:00:00 dev.b\n')
+  await write('new-log', logPacket('fresh'))
+  await panel.getByTitle('继续', { exact: true }).click()
+  await pkg.fill('dev.b')
+  await text('fresh').waitFor()
+  assert.deepEqual(await logs.allTextContents(), ['fresh'])
+  await pkg.fill('dev.a')
+  await text('preserved').waitFor()
+  assert.deepEqual(await logs.allTextContents(), ['preserved'])
+})
+
+test('a batch finishing after reconnect still reports the original session and interrupted items', async () => {
+  await selectPair()
+  await write('delay-action')
+  try {
+    await button('停止').click()
+    await until(async () => (await readdir(dir)).includes('doing'))
+    await write('reconnect-root')
+    await write('rooted')
+    await page.getByText(/设备连接已变化，已重置/).waitFor({ timeout: 8500 })
+    await text('First').waitFor()
+    await rm(file('delay-action'))
+    await page.getByRole('button', { name: '查看结果' }).click()
+    const report = dialog()
+    await report.getByText(/已中止剩余 1 项操作/).waitFor()
+    assert.match(await report.innerText(), /设备 review.*用户 0/)
+    assert.match(await report.innerText(), /已完成\s+dev.a/)
+    assert.equal((await read('mutations')).trim(), 'am force-stop --user 0 dev.a')
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: '查看结果' }).waitFor({ state: 'hidden' })
+    assert.ok(await button('停止').isDisabled())
+  } finally {
+    await rm(file('delay-action'), { force: true })
+  }
+})
+
+for (const action of ['pull', 'pullFolder']) {
+  test(action + ' cancels after the save picker switches devices', async () => {
+    await run('review', 'files', '/')
+    await write('output', 'previous copy')
+    await app.evaluate(({ dialog }, dest) => {
+      globalThis.savedPickers = [dialog.showSaveDialog, dialog.showOpenDialog]
+      dialog.showSaveDialog = dialog.showOpenDialog = async () => {
+        process.getBuiltinModule('node:fs').writeFileSync(dest + '/reused', '')
+        return { canceled: false, filePaths: [dest], filePath: dest + '/output' }
+      }
+    }, dir)
+    try {
+      await assert.rejects(run('review', action, action === 'pull' ? '/A.txt' : '/copied', '10'), /设备连接/)
+      assert.equal(await read('output'), 'previous copy')
+      assert.ok(!(await readdir(dir)).includes('copied'))
+      assert.doesNotMatch(await read('commands'), /^pull /m)
+    } finally {
+      await app.evaluate(({ dialog }) => {
+        ;[dialog.showSaveDialog, dialog.showOpenDialog] = globalThis.savedPickers
+        delete globalThis.savedPickers
+      })
+    }
+  })
+}
+test('download never publishes a same-size file if hardware changes during pull', async () => {
+  await write('output', 'keep me')
+  await write('swap-on-pull')
+  await saveToOutput()
+  await assert.rejects(run('review', 'pull', '/A.txt', '10'), /设备身份/)
+  assert.equal(await read('output'), 'keep me')
+  assert.ok(!(await readdir(dir)).some((name) => name.startsWith('.hitools-')))
+})
+test('folder download stops before the second file if the first pull changes device', async () => {
+  await write('swap-on-pull')
+  await app.evaluate(({ dialog }, dest) => {
+    globalThis.savedPicker = dialog.showOpenDialog
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dest] })
+  }, dir)
+  try {
+    await assert.rejects(run('review', 'pullFolder', '/interrupted-folder'), /设备身份/)
+    assert.equal((await read('commands')).match(/^pull /gm)?.length, 1)
+    await assert.rejects(readdir(file('interrupted-folder')), { code: 'ENOENT' })
+    assert.ok(!(await readdir(dir)).some((name) => name.startsWith('.hitools-')))
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showOpenDialog = globalThis.savedPicker
+      delete globalThis.savedPicker
+    })
+  }
+})
+test('a directory replacing the selected file at confirmation cannot be deleted recursively', async () => {
+  await write('listing', '81b4|10|20|1:17:20:20|./A.txt\n')
+  await tab('文件')
+  await text('A.txt').click({ button: 'right' })
+  await duringConfirmation('replaced', async () => {
+    await page.getByRole('menuitem', { name: '删除', exact: true }).click()
+    await panel.getByText(/文件已变化/).waitFor()
+    assert.ok((await readdir(dir)).includes('replaced'))
+    assert.equal(await read('mutations'), '')
+    assert.doesNotMatch(await read('commands'), /rm -r /)
+  })
+})
+test('a stale file listing is rejected before the confirmation', async () => {
+  await write('listing', '81b4|10|20|1:99:20:20|./A.txt\n')
+  await tab('文件')
+  await text('A.txt').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '删除', exact: true }).click()
+  await panel.getByText(/文件已变化/).waitFor()
+  assert.equal(await read('mutations'), '')
+})
+for (const marker of ['new-inode', 'modified']) {
+  test('delete rejects a change at confirmation: ' + marker, async () => {
+    await duringConfirmation(marker, () => assert.rejects(run('review', 'delete', '/A.txt'), /文件已变化/))
+    assert.equal(await read('mutations'), '')
+  })
+}
+test('only a verified directory uses recursive deletion, never its symlink', async () => {
+  await write('replaced')
+  await run('review', 'delete', '/folder')
+  await write('link-entry')
+  await run('review', 'delete', '/link')
+  assert.equal((await read('mutations')).trim(), 'rm -r /folder\nrm /link')
+})
+test('rename preserves concurrent destinations and allows a fresh name', async () => {
+  await write('device/from.txt', 'source')
+  const version = '81b4|6|20|1:17:20:20'
+  const move = (name) => run('review', 'rename', remote + '/from.txt', name, version)
+  await assert.rejects(run('review', 'rename', remote + '/from.txt', 'renamed.txt'), /无法确认文件身份/)
+  await assert.rejects(
+    run('review', 'rename', remote + '/from.txt', 'renamed.txt', '81b4|6|20|1:99:20:20'),
+    /文件已变化/
+  )
+  await write('rename-race')
+  await assert.rejects(move('renamed.txt'), /文件已存在/)
+  await rm(file('rename-race'))
+  assert.equal(await read('device/from.txt'), 'source')
+  assert.equal(await read('device/renamed.txt'), 'concurrent')
+  await assert.rejects(move('renamed.txt'), /文件已存在/)
+  await move("valid 'name'.txt")
+  assert.equal(await read("device/valid 'name'.txt"), 'source')
+  assert.ok(!(await readdir(remote)).includes('from.txt'))
+})
+for (const [marker, expected] of [
+  ['reused', /设备连接/],
+  ['new-hardware', /设备身份/],
+  ['changed-ip', /IP 地址已变化/]
+]) {
+  test('wireless mode revalidates the phone and address at confirmation: ' + marker, async () => {
+    await captureFixture()
+    const mgr = await openManager()
+    try {
+      await duringConfirmation(marker, () =>
+        assert.rejects(
+          mgr.evaluate(() => window.desktop.adb.run('review', 'wirelessMode')),
+          expected
+        )
+      )
+      assert.doesNotMatch(await read('commands'), /^tcpip |^connect /m)
+    } finally {
+      await mgr.close()
+    }
+  })
+}
+for (const existing of [false, true]) {
+  test(
+    'wireless mode rejects an unexpected phone and respects pre-existing connections: ' + existing,
+    async () => {
+      await captureFixture()
+      if (existing) await write('wireless')
+      await write('wrong-wireless')
+      const mgr = await openManager()
+      try {
+        await assert.rejects(
+          mgr.evaluate(() => window.desktop.adb.run('review', 'wirelessMode')),
+          /无线设备身份/
+        )
+        assert.equal((await readdir(dir)).includes('wireless'), existing)
+      } finally {
+        await mgr.close()
+      }
+    }
+  )
+}
+
+test('rename leaves a replacement directory and its children untouched', async () => {
+  await write('device/stale.txt', 'source')
+  await tab('文件')
+  await text('A.txt').waitFor()
+  await write('listing', '81b4|6|20|1:17:20:20|./stale.txt\n')
+  await panel.locator('.luna-path-bar-address').click()
+  const address = panel.getByLabel('设备路径')
+  await address.fill(remote)
+  await address.press('Enter')
+  await text('stale.txt').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '重命名' }).click()
+  await dialog().locator('input').fill('moved.txt')
+  await rename(file('device/stale.txt'), file('device/original.txt'))
+  await mkdir(file('device/stale.txt'))
+  await write('device/stale.txt/child.txt', 'keep')
+  await write('listing', '41ed|4096|70|1:18:70:70|./stale.txt\n')
+  await dialog().getByRole('button', { name: '确定' }).click()
+  await panel.getByText(/文件已变化/).waitFor()
+  assert.equal(await read('device/stale.txt/child.txt'), 'keep')
+  assert.equal(await read('device/original.txt'), 'source')
+  assert.ok(!(await readdir(remote)).includes('moved.txt'))
+})
+for (const marker of ['wifi-delay', 'read-error', 'swap-wireless']) {
+  test('wireless mode cleans up only the new transport on verification failure: ' + marker, async () => {
+    await captureFixture()
+    await write('wrong-wireless')
+    await write(marker)
+    const mgr = await openManager()
+    try {
+      await assert.rejects(
+        mgr.evaluate(() => window.desktop.adb.run('review', 'wirelessMode')),
+        marker === 'read-error' ? /hardware lookup failed/ : /无线设备身份/
+      )
+      const commands = await read('commands')
+      if (marker === 'wifi-delay') assert.match(commands, /^retry 192\.168\.0\.3:5555$/m)
+      const list = (await run('', 'devices')).devices
+      const remaining = list.find((d) => d.serial === '192.168.0.3:5555')
+      if (marker === 'swap-wireless') {
+        assert.equal(remaining?.transportId, '42')
+        assert.doesNotMatch(commands, /^disconnect /m)
+      } else {
+        assert.equal(remaining, undefined)
+        assert.match(commands, /^disconnect 192\.168\.0\.3:5555$/m)
+      }
+    } finally {
+      await mgr.close()
+    }
+  })
+}
+test('process memory sorting uses bytes for mixed units in both directions', async () => {
+  await write(
+    'top',
+    'PID %CPU TIME+ RES UID USER NAME [ARGS]\n' +
+      '1 1.2 1:00.01 8192k 10001 u0_a1 dev.a dev.a\n' +
+      '2 4.2 0:40.22 512MB 10002 u0_a2 dev.b dev.b\n' +
+      '3 5.2 0:50.01 24M 1000 system system_server system_server\n'
+  )
+  await tab('进程')
+  await text('First').waitFor()
+  const cells = panel.locator('tr.luna-data-grid-node td:nth-child(4)')
+  assert.deepEqual(await cells.allInnerTexts(), ['512MB', '24M', '8192k'])
+  await panel.locator('th[data-id=res]').click()
+  await until(async () => (await cells.first().innerText()) === '8192k')
+  assert.deepEqual(await cells.allInnerTexts(), ['8192k', '24M', '512MB'])
+})
+test('live package details refresh metadata and selected application actions together', async () => {
+  await tab('应用')
+  await text('First').click()
+  const updated = {
+    id: 'dev.a',
+    label: 'Current',
+    version: '2.0',
+    enabled: false,
+    system: false,
+    appSize: 8388608,
+    apkSize: 4194304,
+    signature: 'updated-signature'
+  }
+  await write('packages', 'APP ' + JSON.stringify(updated) + '\n')
+  await button('应用信息').click()
+  await dialog().getByText('8M', { exact: true }).waitFor()
+  for (const value of ['Current', '2.0', '已禁用', '4M', 'updated-signature']) {
+    assert.ok(await dialog().getByText(value, { exact: true }).isVisible())
+  }
+  await page.keyboard.press('Escape')
+  await text('Current').waitFor()
+  assert.ok(await button('启动').isDisabled())
+  assert.ok(await button('启用').isEnabled())
+  assert.equal(await text('First').count(), 0)
+  assert.equal((await read('commands')).match(/^query 0 dev\.a$/gm)?.length, 1)
+})
+
+test('closing the manager while verifying a new wireless target still disconnects the wrong phone', async () => {
+  await captureFixture()
+  await write('wrong-wireless')
+  await write('wireless-hold')
+  const mgr = await openManager()
+  try {
+    await mgr.getByText('review', { exact: true }).click()
+    await hold(() => mgr.getByTitle('无线模式').click())
+    await mgr.close()
+    await release()
+    await until(async () => (await read('commands')).includes('disconnect 192.168.0.3:5555'))
+    assert.ok(!(await readdir(dir)).includes('wireless'))
+  } finally {
+    await rm(file('hold'), { force: true })
+    if (!mgr.isClosed()) await mgr.close()
+  }
+})
+
+for (const phase of ['listing', 'picker', 'pull']) {
+  test('same-size download source replacement preserves the local file: ' + phase, async () => {
+    await write('listing', '81b4|10|20|1:17:20:20|./selected.txt\n')
+    await write('output', 'keep this copy')
+    await tab('文件')
+    await text('selected.txt').click({ button: 'right' })
+    if (phase === 'listing') await write('new-inode')
+    if (phase === 'pull') await write('change-on-pull')
+    await app.evaluate(
+      ({ dialog }, [dir, phase]) => {
+        globalThis.beforePicker = dialog.showSaveDialog
+        dialog.showSaveDialog = async () => {
+          if (phase === 'picker') process.getBuiltinModule('node:fs').writeFileSync(dir + '/new-inode', '')
+          return { canceled: false, filePath: dir + '/output' }
+        }
+      },
+      [dir, phase]
+    )
+    try {
+      await page.getByRole('menuitem', { name: '下载', exact: true }).click()
+      await panel.getByText(/设备文件已变化/).waitFor()
+      assert.equal(await read('output'), 'keep this copy')
+      assert.equal(/^pull /m.test(await read('commands')), phase === 'pull')
+      assert.ok(!(await readdir(dir)).some((name) => name.startsWith('.hitools-')))
+    } finally {
+      await app.evaluate(({ dialog }) => {
+        dialog.showSaveDialog = globalThis.beforePicker
+        delete globalThis.beforePicker
+      })
+    }
+  })
+}
+
+for (const when of ['before opening', 'while open']) {
+  test('Android user switch closes stale application details and clears selection: ' + when, async () => {
+    await tab('应用')
+    await text('First').click()
+    if (when === 'while open') {
+      await button('应用信息').click()
+      await dialog().getByText('1.0', { exact: true }).waitFor()
+      await until(async () => (await read('commands')).includes('query 0 dev.a'))
+      await delay(250)
+    }
+    await write('packages', 'APP {"id":"dev.other","label":"ProfileTen","enabled":true,"system":false}\n')
+    await write('user', '10')
+    if (when === 'before opening') await button('应用信息').click()
+    await text('ProfileTen').waitFor({ timeout: 8500 })
+    assert.equal(await dialog().count(), 0)
+    assert.equal(await text('First').count(), 0)
+    assert.match(await panel.getByRole('status').innerText(), /用户 10/)
+    assert.ok(await button('启动').isDisabled())
+    assert.equal(await read('mutations'), '')
+  })
+}
+
+test('a package service outage preserves the current user metadata and recovers on next read', async () => {
+  await tab('应用')
+  await text('First').click()
+  await write('service-error')
+  await button('应用信息').click()
+  await dialog()
+    .getByText(/应用服务暂时不可用/)
+    .waitFor()
+  for (const value of ['First', '1.0', '1M', '512', '256'])
+    assert.ok(await dialog().getByText(value, { exact: true }).isVisible())
+  await page.keyboard.press('Escape')
+  await text('First').waitFor()
+  await rm(file('service-error'))
+  await write(
+    'packages',
+    'APP {"id":"dev.a","label":"Recovered","version":"2.0","enabled":false,"system":false}\n'
+  )
+  await button('应用信息').click()
+  await dialog().getByText('Recovered').waitFor()
+  assert.equal(
+    await dialog()
+      .getByText(/应用服务暂时不可用/)
+      .count(),
+    0
+  )
+  await page.keyboard.press('Escape')
+  await text('Recovered').waitFor()
+  assert.ok(await button('启用').isEnabled())
+})
+
+for (const batch of [false, true]) {
+  test('APK export reads the installed revision without opening details, batch=' + batch, async () => {
+    if (batch) await selectPair()
+    else {
+      await tab('应用')
+      await text('First').click()
+    }
+    const rows = [
+      { id: 'dev.a', label: 'Current', version: '2.0' },
+      { id: 'dev.b', label: 'Other', version: '3.0' }
+    ]
+    const contents = batch ? 'new-package-longer' : 'version2.0'
+    await write(
+      'packages',
+      rows
+        .map(
+          (row) => 'APP ' + JSON.stringify({ ...row, enabled: true, system: false, apkSize: contents.length })
+        )
+        .join('\n') + '\n'
+    )
+    await write('partial-apk', contents)
+    const folder = file('new-apk-' + batch)
+    await mkdir(folder)
+    await app.evaluate(({ dialog }, folder) => {
+      globalThis.exportPickers = [dialog.showSaveDialog, dialog.showOpenDialog]
+      dialog.showSaveDialog = async (_, opts) => ({
+        canceled: false,
+        filePath: folder + '/' + opts.defaultPath
+      })
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
+    }, folder)
+    try {
+      await button('导出 APK').click()
+      await until(async () => (await readdir(folder)).includes('Current-dev.a-2.0.apk'))
+      assert.equal(await readFile(join(folder, 'Current-dev.a-2.0.apk'), 'utf8'), contents)
+      if (batch) {
+        await until(async () => (await readdir(folder)).includes('Other-dev.b-3.0.apk'))
+        assert.equal(await readFile(join(folder, 'Other-dev.b-3.0.apk'), 'utf8'), contents)
+      }
+      await until(async () => await button('导出 APK').isEnabled())
+      await text('Current').waitFor()
+      if (batch) await text('Other').waitFor()
+    } finally {
+      await app.evaluate(({ dialog }) => {
+        ;[dialog.showSaveDialog, dialog.showOpenDialog] = globalThis.exportPickers
+        delete globalThis.exportPickers
+      })
+    }
+  })
+}
+
+test('APK replacement during a save picker cancels export before pull', async () => {
+  await write('output', 'preserve local APK')
+  await app.evaluate(({ dialog }, dir) => {
+    globalThis.beforePicker = dialog.showSaveDialog
+    dialog.showSaveDialog = async () => {
+      process.getBuiltinModule('node:fs').writeFileSync(dir + '/updated-path', '')
+      return { canceled: false, filePath: dir + '/output' }
+    }
+  }, dir)
+  try {
+    await assert.rejects(run('review', 'exportApk', 'dev.a', '0'), /应用已更新/)
+    assert.equal(await read('output'), 'preserve local APK')
+    assert.doesNotMatch(await read('commands'), /^pull /m)
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showSaveDialog = globalThis.beforePicker
+      delete globalThis.beforePicker
+    })
+  }
+})
+
+test('APK replacement during pull cannot publish under the old name', async () => {
+  await write('output', 'original APK')
+  await write('apk-update-on-pull')
+  await saveToOutput()
+  await assert.rejects(run('review', 'exportApk', 'dev.a', '0'), /应用已更新/)
+  assert.match(await read('commands'), /^pull /m)
+  assert.equal(await read('output'), 'original APK')
+  assert.ok(!(await readdir(dir)).some((name) => name.startsWith('.hitools-')))
+})
+
+for (const replaced of [true, false]) {
+  test('downloading a symlink checks the target listed before the picker, replaced=' + replaced, async () => {
+    await saveToOutput()
+    await write('link-entry')
+    await write('listing', 'a1ff|10|20|1:17:20:20|./link.txt\ntarget|81b4|10|20|1:34:20:20|./link.txt\n')
+    await write('output', 'keep-local')
+    await tab('文件')
+    await text('link.txt').click({ button: 'right' })
+    if (replaced) {
+      await write('target-changed')
+      await write('partial-apk', 'swapped-in')
+    }
+    await page.getByRole('menuitem', { name: '下载', exact: true }).click()
+    await panel.getByText(replaced ? /设备文件已变化/ : /已保存 output/).waitFor()
+    assert.equal(await read('output'), replaced ? 'keep-local' : 'downloaded')
+    assert.equal(/^pull /m.test(await read('commands')), !replaced)
+  })
+}
+
+test('media ranges reject a same-size replacement and release the old URL', async () => {
+  await write('sample.webm', 'AAAABBBB')
+  const url = await run('review', 'media', '/sample.webm')
+  const part = (start) =>
+    app.evaluate(
+      async ({ net }, [url, start]) => {
+        const response = await net.fetch(url, { headers: { Range: 'bytes=' + start + '-' + (start + 3) } })
+        return [response.status, await response.text()]
+      },
+      [url, start]
+    )
+  try {
+    assert.deepEqual(await part(0), [206, 'AAAA'])
+    assert.deepEqual(await part(4), [206, 'BBBB'])
+    await write('next-media', 'CCCCDDDD')
+    await rename(file('next-media'), file('sample.webm'))
+    assert.deepEqual(await part(4), [410, ''])
+    assert.deepEqual(await part(0), [404, ''])
+  } finally {
+    await run('review', 'closeMedia', url)
+  }
+})
+
+test('export updates selected app actions before the next batch without a full scan', async () => {
+  await tab('应用')
+  await text('First').click()
+  await write(
+    'packages',
+    'APP {"id":"dev.a","label":"Changed","version":"2.0","enabled":false,"system":false,"apkSize":10}\nAPP {"id":"dev.b","label":"Second","enabled":true,"system":false}\n'
+  )
+  await saveToOutput()
+  await button('导出 APK').click()
+  await text('Changed').waitFor()
+  await until(async () => await button('启用').isEnabled())
+  assert.equal(await read('output'), 'downloaded')
+  assert.ok(await button('启动').isDisabled())
+  await text('Second').click({ modifiers: ['ControlOrMeta'] })
+  await button('禁用').click()
+  await panel.getByText(/禁用成功 1 \/ 1 个应用，跳过 1 个/).waitFor()
+  assert.equal((await read('mutations')).trim(), 'pm disable-user --user 0 dev.b')
+  assert.equal(await button('禁用').count(), 0)
+  assert.equal((await read('commands')).match(/^query 0 (user|all)$/gm)?.length, 1)
+})
+
+test('batch clear invalidates old usage even if the next detail read falls back', async () => {
+  await selectPair()
+  await button('清除数据').click()
+  await panel.getByText(/清除数据成功 2/).waitFor()
+  await text('Second').click()
+  await write('service-error')
+  await button('应用信息').click()
+  await dialog()
+    .getByText(/应用服务暂时不可用/)
+    .waitFor()
+  assert.ok(await dialog().getByText('1M', { exact: true }).isVisible())
+  for (const label of ['数据大小', '缓存大小']) {
+    const row = dialog().locator('.package-details > div').filter({ hasText: label })
+    assert.ok(await row.getByText('—', { exact: true }).isVisible())
+  }
+})
+
+async function switchToTen() {
+  await write('packages', 'APP {"id":"dev.other","label":"ProfileTen","enabled":true,"system":false}\n')
+  await write('user', '10')
+  await text('ProfileTen').waitFor({ timeout: 8500 })
+  await until(async () => await button('安装 APK').isEnabled())
+  assert.match(await panel.getByRole('status').innerText(), /用户 10/)
+}
+test('visible applications retry transient owner errors without manual refresh', async () => {
+  await tab('应用')
+  await text('First').click()
+  await until(async () => await button('启动').isEnabled())
+  await write('user', '')
+  await panel
+    .getByRole('status')
+    .getByText(/无法确定当前/)
+    .waitFor({ timeout: 8000 })
+  assert.equal(await text('First').count(), 0)
+  await switchToTen()
+  assert.ok(await button('启动').isDisabled())
+  assert.equal((await read('commands')).match(/^query 10 user$/gm)?.length, 1)
+})
+test('profile change resets old action feedback in the application footer', async () => {
+  await tab('应用')
+  await text('First').click()
+  await button('启动').click()
+  await panel.getByText(/已启动 dev.a/).waitFor()
+  await switchToTen()
+  assert.doesNotMatch(await panel.getByRole('status').innerText(), /dev\.a/)
+})
+
+test('a late app lookup after reload cannot bind the new process list to a stale service', async () => {
+  await write('slow-owner')
+  try {
+    await hold(() =>
+      page.evaluate(() => {
+        void window.desktop.adb.run('review', 'app', 'dev.a', '0').catch(() => {})
+      })
+    )
+    await page.reload()
+    await nav('ADB 管理')
+    await page.getByLabel('选择设备').selectOption('review')
+    await release()
+    await write(
+      'top',
+      'PID %CPU TIME+ RES UID USER NAME [ARGS]\n1 12.5 1:01.02 1024K 10001 u0_a1 dev.a:push dev.a:push\n'
+    )
+    await tab('进程')
+    await text('First:push').waitFor()
+    assert.equal((await read('commands')).match(/^query 0 all$/gm)?.length, 1)
+  } finally {
+    await rm(file('hold'), { force: true })
+  }
+})
+
+for (const args of [['key', '4'], ['font', '1.2'], ['mapPort', 'forward', '8010 8088'], ['screenshot']]) {
+  test('reassigned transport blocks ' + args[0] + ' before the next scan', async () => {
+    await text('Review Phone').waitFor()
+    await write('recipient')
+    await write('reused')
+    await assert.rejects(run('review', ...args), /设备连接/)
+    assert.equal(await read('recipient'), '')
+  })
+}
+for (const name of ['日志', '终端']) {
+  test('reassigned transport blocks stream ' + name, async () => {
+    await text('Review Phone').waitFor()
+    await write('recipient')
+    await write('reused')
+    await tab(name)
+    await until(
+      async () =>
+        await run('review', 'appUser').then(
+          () => false,
+          (err) => /设备未连接/.test(err.message)
+        )
+    )
+    assert.doesNotMatch(await read('recipient'), /logcat -B|shell -e/)
+  })
+}
+test('text preview rejects a replacement between listing and selection', async () => {
+  await write('listing', '81b4|10|20|1:17:20:20|./note.txt\n')
+  await tab('文件')
+  await text('note.txt').waitFor()
+  await write('new-inode')
+  await text('note.txt').click()
+  const preview = panel.locator('.device-preview')
+  await preview.getByText(/设备文件已变化/).waitFor()
+  assert.doesNotMatch(await preview.innerText(), /new-secret/)
+  assert.doesNotMatch(await read('commands'), /head -c .*note\.txt/)
+})
+test('retry after failed folder download', async () => {
+  await write('listing', '81b4|10|20|1:17:20:20|./one.txt\n')
+  await write('partial-apk', 'abc')
+  await app.evaluate(({ dialog }, dir) => {
+    globalThis.open9 = dialog.showOpenDialog
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+  }, dir)
+  try {
+    const download = () => run('review', 'pullFolder', '/sdcard/Docs').catch((e) => e.message)
+    const first = await download()
+    assert.match(first, /下载大小/)
+    await assert.rejects(readdir(file('Docs')), { code: 'ENOENT' })
+    assert.ok(!(await readdir(dir)).some((name) => name.startsWith('.hitools-')))
+    await rm(file('partial-apk'))
+    const second = await download()
+    assert.equal(await read('Docs/one.txt'), 'downloaded')
+    assert.match(second, /已下载文件夹/)
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showOpenDialog = globalThis.open9
+    })
+  }
+})
+test('process labels after app inventory changed and manual app refresh', async () => {
+  await write(
+    'top',
+    'PID %CPU TIME+ RES UID USER NAME [ARGS]\n1 12.5 1:01.02 1024K 10001 u0_a1 dev.a:push dev.a:push\n'
+  )
+  await tab('进程')
+  await text('First:push').waitFor()
+  await tab('应用')
+  await text('First').waitFor()
+  await write('packages', 'APP {"id":"dev.a","label":"V2","enabled":true,"system":false,"version":"2.0"}\n')
+  await button('刷新').click()
+  await text('V2').waitFor()
+  await write(
+    'top',
+    'PID %CPU TIME+ RES UID USER NAME [ARGS]\n4 22.5 1:01.02 1024K 10001 u0_a1 dev.a:push dev.a:push\n'
+  )
+  await tab('进程')
+  await text('22.5').waitFor()
+  await text('V2:push').waitFor()
+})
+test('fresh disk usage after batch clear and stale diskstats snapshot on manual refresh', async () => {
+  await write('stale-size')
+  try {
+    await selectPair()
+    await button('清除数据').click()
+    await panel.getByText(/清除数据成功 2/).waitFor()
+    await panel.getByTitle('列表视图').click()
+    const row = panel.locator('tr.luna-data-grid-node').filter({ hasText: 'dev.a' })
+    await row.waitFor()
+
+    await write('packages', 'APP {"id":"dev.a","label":"First","enabled":true,"system":false}\n')
+    await button('刷新').click()
+    await text('Last').waitFor()
+    const stale = await row.innerText()
+    assert.match(await read('known-keys'), /^usage dev\.a$/m)
+    await write(
+      'packages',
+      'APP {"id":"dev.a","label":"First","enabled":true,"system":false,"appSize":1048576,"dataSize":0,"cacheSize":0}\n'
+    )
+    await text('dev.a').click()
+    await button('应用信息').click()
+    await until(async () => (await dialog().getByText('0', { exact: true }).count()) === 2)
+    await page.keyboard.press('Escape')
+    const live = await row.innerText()
+
+    assert.equal(stale, live)
+  } finally {
+    await rm(file('stale-size'), { force: true })
+  }
+})
+test('switch profile with same foreground package while sampling', async () => {
+  await tab('性能')
+  await text('FPS First').waitFor()
+  await write('user', '10')
+  await write('packages', 'APP {"id":"dev.a","label":"OtherProfile","enabled":true,"system":false}\n')
+  await text('FPS OtherProfile').waitFor()
 })

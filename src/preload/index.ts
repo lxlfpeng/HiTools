@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { Desktop } from '../shared/settings'
 
 const blocked = () =>
@@ -7,8 +7,71 @@ const blocked = () =>
   )
 const desktop: Desktop = {
   adb: {
+    onManagerTheme(receive) {
+      const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)
+      ipcRenderer.on('adb:manager-theme', listener)
+      return () => {
+        ipcRenderer.removeListener('adb:manager-theme', listener)
+      }
+    },
+    onManager(receive) {
+      const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)
+      ipcRenderer.on('adb:manager', listener)
+      return () => {
+        ipcRenderer.removeListener('adb:manager', listener)
+      }
+    },
+    onDevices(receive) {
+      const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)
+      ipcRenderer.on('adb:device-list', listener)
+      return () => {
+        ipcRenderer.removeListener('adb:device-list', listener)
+      }
+    },
+    runPackages: (...args) => ipcRenderer.invoke('adb:packages', ...args),
+    installDrop: (serial, user, files) =>
+      ipcRenderer.invoke(
+        'adb:install-drop',
+        serial,
+        user,
+        files.map((file) => webUtils.getPathForFile(file))
+      ),
+    onPackageUpdate(receive) {
+      const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)
+      ipcRenderer.on('adb:package-update', listener)
+      return () => {
+        ipcRenderer.removeListener('adb:package-update', listener)
+      }
+    },
+    onPackageProgress(receive) {
+      const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)
+      ipcRenderer.on('adb:package-progress', listener)
+      return () => {
+        ipcRenderer.removeListener('adb:package-progress', listener)
+      }
+    },
+    onAppsBatch(receive) {
+      const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)
+      ipcRenderer.on('adb:apps-batch', listener)
+      return () => {
+        ipcRenderer.removeListener('adb:apps-batch', listener)
+      }
+    },
+    uploadDrop: (serial, folder, files) => {
+      const paths = files.map((file) => webUtils.getPathForFile(file))
+      if (!paths.length || paths.some((path) => !path)) throw Error('请从访达拖入本地文件或文件夹')
+      return ipcRenderer.invoke('adb:drop', serial, folder, paths)
+    },
+    onTransfer(receive) {
+      const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)
+      ipcRenderer.on('adb:transfer', listener)
+      return () => {
+        ipcRenderer.removeListener('adb:transfer', listener)
+      }
+    },
     run: (...args) => ipcRenderer.invoke('adb:run', ...args),
     start: (...args) => ipcRenderer.send('adb:start', ...args),
+    resize: (...args) => ipcRenderer.send('adb:resize', ...args),
     input: (...args) => ipcRenderer.send('adb:input', ...args),
     stop: (id) => ipcRenderer.send('adb:stop', id),
     subscribe(receive) {

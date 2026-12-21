@@ -98,9 +98,20 @@ export async function checkFolding(page) {
     await folded.locator('.cm-foldPlaceholder').click()
     assert.equal((await visibleLines())[12], 13)
     await gesture(12, 1, 0)
+    // Adjacent gutter buttons can overlap by a pixel. Start above the
+    // next hit area and release just beyond the captured button's bottom.
+    const bounds = await collapsed.boundingBox()
+    const bottom = bounds.y + bounds.height
+    const start = bottom - 1.5
+    assert.ok(
+      await collapsed.evaluate((el, y) => {
+        const { left, width } = el.getBoundingClientRect()
+        return document.elementFromPoint(left + width / 2, y) === el
+      }, start)
+    )
     for (const [dx, dy, yOffset] of [
       [0, 15, 0],
-      [0, 1, 6.9],
+      [0, bottom + 0.1 - start, start - (await row(12))[1]],
       [20, 0, 0]
     ]) {
       await gesture(12, dx, dy, yOffset)

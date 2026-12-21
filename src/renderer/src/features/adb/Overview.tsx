@@ -1,6 +1,20 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
+import Grid from 'luna-data-grid/react'
+import 'luna-data-grid/css'
+import './overview.scss'
 import {
   Copy,
+  Terminal,
+  RotateCcw,
+  LockOpen,
+  ArrowDownUp,
+  Gamepad2,
+  RefreshCw,
+  ChevronUp,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Trash2,
   ArrowLeft,
   Circle,
   Square,
@@ -12,7 +26,7 @@ import {
   Monitor
 } from 'lucide-react'
 import { FlatDialog } from '../../components/FlatDialog'
-import { FieldDialog, Refresh, Status, useRead } from './common'
+import { bridge, FieldDialog, reason, Status, useAdbTheme, useRead } from './common'
 
 const groups = [
   {
@@ -27,31 +41,54 @@ const groups = [
   },
   { title: '显示', icon: Monitor, keys: ['物理分辨率', '当前分辨率', '屏幕密度', '字体缩放'] }
 ]
-const keys = [
-  { id: '4', icon: ArrowLeft, name: '返回' },
-  { id: '3', icon: Circle, name: '主页' },
-  { id: '187', icon: Square, name: '最近任务' },
-  { id: '25', icon: Volume1, name: '音量减' },
-  { id: '24', icon: Volume2, name: '音量加' },
-  { id: '26', icon: Power, name: '电源' }
-]
-export function Overview() {
+export interface OverviewControls {
+  busy: boolean
+  action: (kind: 'openAdbCli' | 'restartAdb' | 'rootMode') => Promise<void>
+}
+export function HostButtons({ busy, action }: OverviewControls) {
+  return (
+    <>
+      <button title="ADB 命令行" disabled={busy} onClick={() => action('openAdbCli')}>
+        <Terminal />
+      </button>
+      <button title="重启 ADB 服务" disabled={busy} onClick={() => action('restartAdb')}>
+        <RotateCcw />
+      </button>
+    </>
+  )
+}
+
+export function Overview({ busy, action }: OverviewControls) {
   const s = useRead('overview')
   const [modal, show] = useState('')
+  const rooted = s.data?.adbUid === '0'
   const values: Record<string, string> = { ...s.data, 序列号: s.serial }
   return (
     <>
-      <div className="adb-bar">
-        <Refresh state={s} />
-        <button onClick={() => show('font')}>字体缩放</button>
-        <button onClick={() => show('port')}>端口映射</button>
+      <div className="adb-bar overview-tools">
+        <HostButtons busy={busy || s.busy} action={action} />
+        <button
+          aria-label="Root 模式"
+          title={rooted ? 'Root 模式已开启' : 'Root 模式'}
+          aria-pressed={rooted}
+          disabled={busy || s.busy || s.reading || rooted}
+          onClick={() => action('rootMode')}
+        >
+          <LockOpen />
+        </button>
+        <button title="端口映射" disabled={busy} onClick={() => show('port')}>
+          <ArrowDownUp />
+        </button>
+        <button title="遥控器" disabled={busy} onClick={() => show('remote')}>
+          <Gamepad2 />
+        </button>
         <span className="spacer" />
-        <span>遥控</span>
-        {keys.map(({ id, icon: Icon, name }) => (
-          <button key={id} title={name} disabled={s.busy} onClick={() => s.run('key', id)}>
-            <Icon size={15} />
-          </button>
-        ))}
+        <button className="font-adjust" disabled={busy || s.busy} onClick={() => show('font')}>
+          字体缩放
+        </button>
+        <button title="刷新" disabled={busy || s.busy || s.reading} onClick={s.refresh}>
+          <RefreshCw />
+        </button>
       </div>
       <div className="adb-scroll">
         <div className="adb-overview">
@@ -84,42 +121,172 @@ export function Overview() {
           close={() => show('')}
         />
       )}
+      {modal === 'remote' && <Remote serial={s.serial} close={() => show('')} />}
       {modal === 'port' && <Ports close={() => show('')} />}
     </>
   )
 }
 
+const portColumns = [
+  { id: 'local', title: '本地（电脑）' },
+  { id: 'remote', title: '远程（设备）' }
+].map((col) => ({
+  ...col,
+  sortable: true,
+  comparator: (a: string, b: string) => Number(a.slice(4)) - Number(b.slice(4))
+}))
+
 function Ports({ close }: { close: () => void }) {
-  const s = useRead('ports')
+  const theme = useAdbTheme()
   const [mode, setMode] = useState('forward')
-  const [from, setFrom] = useState('')
-  const [to, setTo] = useState('')
+  const [local, setLocal] = useState('')
+  const [remote, setRemote] = useState('')
+  const [selected, select] = useState('')
+  const s = useRead('ports', mode)
+  const forward = mode === 'forward'
+  const rows = useMemo(
+    () =>
+      (s.data || []).map((line) => {
+        const [, a, b] = line.split(' ')
+        return { source: a, local: 'tcp:' + (forward ? a : b), remote: 'tcp:' + (forward ? b : a) }
+      }),
+    [s.data, forward]
+  )
+  const locked = s.busy || s.reading
+  const ports = [local, remote].map((value) => value.trim().replace(/^tcp:/, ''))
+  const ready = ports.every((port) => /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535)
+  function add() {
+    if (locked || !ready) return
+    const endpoints = forward ? ports : [...ports].reverse()
+    void s.run('mapPort', mode, endpoints.join(' '), true)
+  }
   return (
-    <FlatDialog title="TCP 端口映射" onCancel={close} width={494}>
-      <div className="adb-bar">
-        <select value={mode} onChange={(e) => setMode(e.target.value)}>
-          <option value="forward">电脑 → 设备</option>
-          <option value="reverse">设备 → 电脑</option>
-        </select>
-        <input placeholder="源端口" size={7} value={from} onChange={(e) => setFrom(e.target.value)} />→
-        <input placeholder="目标端口" size={7} value={to} onChange={(e) => setTo(e.target.value)} />
-        <button disabled={s.busy} onClick={() => s.run('mapPort', mode, from + ' ' + to, true)}>
-          添加
-        </button>
+    <FlatDialog title="端口映射" onCancel={close} width={550}>
+      <div className="device-panel overview-ports">
+        <form
+          className="device-toolbar"
+          onSubmit={(e) => {
+            e.preventDefault()
+            add()
+          }}
+        >
+          <select
+            aria-label="映射方向"
+            value={mode}
+            disabled={s.busy}
+            onChange={(e) => {
+              select('')
+              setMode(e.target.value)
+              s.refresh()
+            }}
+          >
+            <option value="forward">端口转发</option>
+            <option value="reverse">反向转发</option>
+          </select>
+          <input
+            placeholder="本地端口"
+            aria-label="本地端口"
+            value={local}
+            onChange={(e) => setLocal(e.target.value)}
+          />
+          <span aria-hidden="true">{forward ? '→' : '←'}</span>
+          <input
+            placeholder="远程端口"
+            aria-label="远程端口"
+            value={remote}
+            onChange={(e) => setRemote(e.target.value)}
+          />
+          <button type="submit" disabled={locked || !ready}>
+            添加
+          </button>
+          <span className="spacer" />
+          <button
+            type="button"
+            title="移除映射"
+            disabled={locked || !rows.some((r) => r.source === selected)}
+            onClick={() => s.run('unmapPort', mode, selected, true)}
+          >
+            <Trash2 />
+          </button>
+          <button type="button" title="刷新映射" disabled={locked} onClick={s.refresh}>
+            <RefreshCw />
+          </button>
+        </form>
+        <div className="device-list">
+          <Grid
+            key={mode}
+            theme={theme}
+            columns={portColumns}
+            data={rows}
+            uniqueId="source"
+            selectable
+            onSelect={(node) => select(String((Array.isArray(node) ? node[0] : node).data.source))}
+            onDeselect={() => select('')}
+          />
+          {!rows.length && !s.reading && !s.error && <span className="device-placeholder">暂无映射</span>}
+        </div>
+        <Status state={s}>
+          {(local || remote) && !ready ? '请输入 1–65535 之间的 TCP 端口号' : '共 ' + rows.length + ' 条映射'}
+        </Status>
       </div>
-      {s.data?.map((line) => {
-        const [direction, a, b] = line.split(' ')
-        return (
-          <div className="adb-bar" key={line}>
-            {direction === 'forward' ? '电脑 → 设备' : '设备 → 电脑'}　{a} → {b}
-            <span className="spacer" />
-            <button disabled={s.busy} onClick={() => s.run('unmapPort', direction, a, true)}>
-              移除
-            </button>
-          </div>
-        )
-      })}
-      <Status state={s}>共 {s.data?.length || 0} 条映射</Status>
+    </FlatDialog>
+  )
+}
+
+function Remote({ serial, close }: { serial: string; close: () => void }) {
+  const [error, fail] = useState('')
+  function press(key: string) {
+    fail('')
+    bridge.run(serial, 'key', key).catch((e) => fail(reason(e)))
+  }
+  return (
+    <FlatDialog title="遥控器" onCancel={close} width={380}>
+      <div className="overview-remote">
+        <div className="remote-row">
+          <button title="电源" onClick={() => press('26')}>
+            <Power />
+          </button>
+          <button title="音量减" onClick={() => press('25')}>
+            <Volume1 />
+          </button>
+          <button title="音量加" onClick={() => press('24')}>
+            <Volume2 />
+          </button>
+        </div>
+        <div className="direction-pad">
+          <button title="上" onClick={() => press('19')}>
+            <ChevronUp />
+          </button>
+          <button title="右" onClick={() => press('22')}>
+            <ChevronRight />
+          </button>
+          <button title="下" onClick={() => press('20')}>
+            <ChevronDown />
+          </button>
+          <button title="左" onClick={() => press('21')}>
+            <ChevronLeft />
+          </button>
+          <button title="确认" aria-label="确认" onClick={() => press('23')}>
+            OK
+          </button>
+        </div>
+        <div className="remote-row">
+          <button title="主页" onClick={() => press('3')}>
+            <Circle />
+          </button>
+          <button title="返回" onClick={() => press('4')}>
+            <ArrowLeft />
+          </button>
+          <button title="最近任务" onClick={() => press('187')}>
+            <Square />
+          </button>
+        </div>
+      </div>
+      {error && (
+        <div role="alert" className="error">
+          {error}
+        </div>
+      )}
     </FlatDialog>
   )
 }

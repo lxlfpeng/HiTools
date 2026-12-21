@@ -1,9 +1,13 @@
 import { execFile, spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { createReadStream, createWriteStream, existsSync } from 'node:fs'
+import { lstat } from 'node:fs/promises'
+import type { BigIntStats } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, posix } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { inventory, metrics, metricsCommand, packageId, quote, remotePath } from './protocol.ts'
+import { readPerformance } from './performance.ts'
+import { devices, displayGeometry, packageId, quote, remotePath } from './protocol.ts'
 import type { Package, StreamKind } from '../../shared/adb'
 
 export function defaultAdb() {
@@ -48,34 +52,178 @@ export function run(path: string, args: string[], timeout = 15000, input?: strin
   })
 }
 
-export function client(path: string, serial: string) {
-  const args = ['-s', serial]
-  const bin = (a: string[], timeout?: number, input?: string) => run(path, [...args, ...a], timeout, input)
+export async function deviceAt(path: string, serial: string) {
+  const list = devices((await run(path, ['devices', '-l'], 3000)).toString())
+  const matches = list.filter((d) => d.serial === serial)
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+export function client(
+  path: string,
+  serial: string,
+  transportId?: string,
+  current = () => true,
+  identity: { hardware?: string; clearedUsage?: Set<string> } = {},
+  invalidate?: () => void
+) {
+  // A wireless address can be reassigned between scans. Never retry a lost transport by serial.
+  function args() {
+    if (!current()) throw Error('设备连接已变化，请重新选择设备')
+    return transportId ? ['-t', transportId] : ['-s', serial]
+  }
+  const bin = async (a: string[], timeout?: number, input?: string) =>
+    run(path, [...args(), ...a], timeout, input)
   const text = async (a: string[], timeout?: number) => (await bin(a, timeout)).toString().trim()
   const shell = (cmd: string, timeout?: number) => text(['shell', '-T', cmd], timeout)
-  async function upload(file: string, dest: string, confirm: () => Promise<boolean>) {
+  // A restarted ADB server can reassign a transport ID between two UI scans.
+  async function liveDevice() {
+    const live = await deviceAt(path, serial)
+    return current() && live?.state === 'device' ? live : undefined
+  }
+  async function hardwareSerial() {
+    return (await shell('getprop ro.serialno; getprop ro.boot.serialno', 3000)).split(/\r?\n/)[0]
+  }
+  async function verifyTarget() {
+    const live = await liveDevice()
+    if (!live || live.transportId !== transportId) {
+      invalidate?.()
+      throw Error('设备连接已变化，请重新选择设备')
+    }
+    const hardware = await hardwareSerial()
+    if (!current() || (identity.hardware !== undefined && identity.hardware !== hardware)) {
+      invalidate?.()
+      throw Error('设备身份已变化，请重新连接设备')
+    }
+    identity.hardware = hardware
+    return hardware
+  }
+  // Only the read-only check following an explicit adbd restart can follow a new ID.
+  async function rootUid(): Promise<string> {
+    const live = await liveDevice()
+    if (!live) throw Error('设备尚未重连')
+    const probe = client(path, serial, live.transportId, current)
+    const hardware = await probe.hardwareSerial()
+    if (hardware !== identity.hardware || (!hardware && live.transportId !== transportId))
+      throw Error('无法确认重连设备身份')
+    return probe.shell('id -u', 2000)
+  }
+  // Check the hardware again in the same shell that performs the mutation.
+  function deviceGuard() {
+    const hardware = identity.hardware
+    return hardware
+      ? 's=$(getprop ro.serialno); [ -n "$s" ] || s=$(getprop ro.boot.serialno); [ "$s" = ' +
+          quote(hardware) +
+          ' ] || { echo 设备身份已变化 >&2; exit 1; }; '
+      : ''
+  }
+  async function mutationShell(command: string) {
+    await verifyTarget()
+    return shell(deviceGuard() + command)
+  }
+  async function packageShell(command: string, user: string) {
+    const userGuard =
+      '[ "$(am get-current-user)" = ' + quote(user) + ' ] || { echo Android用户已切换 >&2; exit 1; }; '
+    return shell(deviceGuard() + userGuard + command, 45000)
+  }
+  let rooted: Promise<boolean> | undefined
+  async function fileCommand(file: string, cmd: string) {
+    const pkg = remotePath(file, true).match(/^\/data\/data\/([^/]+)/)?.[1]
+    if (!pkg) return cmd
+    if (!packageId.test(pkg)) throw Error('无效的应用目录')
+    rooted ??= shell('id -u').then((uid) => uid === '0')
+    if (await rooted) return cmd
+    return 'run-as ' + pkg + ' sh -c ' + quote(cmd)
+  }
+  const fileShell = async (file: string, cmd: string) => shell(await fileCommand(file, cmd))
+  const mutateFile = async (file: string, cmd: string) => mutationShell(await fileCommand(file, cmd))
+  function streamFile(cmd: string) {
+    const proc = spawn(path, [...args(), 'shell', '-T', cmd], { windowsHide: true })
+    let detail = ''
+    proc.stderr.on('data', (data) => {
+      if (detail.length < 500) detail += data
+    })
+    const finished = new Promise<void>((resolve, reject) => {
+      proc.once('error', reject)
+      proc.once('close', (code) =>
+        code === 0 ? resolve() : reject(Error(detail.trim() || '文件读取或写入失败'))
+      )
+    })
+    return { proc, finished }
+  }
+  async function transfer(remote: string, local: string, push: boolean) {
+    const cmd = await fileCommand(remote, (push ? 'cat > ' : 'cat ') + quote(remote))
+    if (!cmd.startsWith('run-as ')) {
+      await text(push ? ['push', local, remote] : ['pull', remote, local], 1800000)
+      return
+    }
+    const { proc, finished } = streamFile(cmd)
+    const io = push
+      ? pipeline(createReadStream(local), proc.stdin)
+      : pipeline(proc.stdout, createWriteStream(local, { flags: 'wx' }))
+    if (push) proc.stdout.resume()
+    else proc.stdin.end()
+    try {
+      await Promise.all([finished, io])
+    } finally {
+      if (proc.exitCode === null) proc.kill()
+    }
+  }
+  const pull = (remote: string, local: string) => transfer(remote, local, false)
+  async function upload(
+    file: string,
+    dest: string,
+    source: BigIntStats,
+    confirm: () => Promise<boolean>,
+    stage?: (temp: string) => void
+  ) {
+    async function checkSource() {
+      const now = await lstat(file, { bigint: true })
+      if (
+        !now.isFile() ||
+        now.dev !== source.dev ||
+        now.ino !== source.ino ||
+        now.size !== source.size ||
+        now.mtimeNs !== source.mtimeNs ||
+        now.ctimeNs !== source.ctimeNs
+      )
+        throw Error('本地文件已变化，请重新上传')
+    }
     const target = quote(dest)
-    const existing = await shell(
+    // Compare the device file before confirmation and again in the same shell as mv.
+    const version = "stat -c '%d:%i:%s:%y:%z' " + target
+    const existing = await fileShell(
+      dest,
       `if [ -d ${target} ]; then echo 同名目录已存在; exit 1; fi; ` +
-        `if [ -e ${target} ] || [ -L ${target} ]; then echo exists; fi`
+        `if [ -e ${target} ] || [ -L ${target} ]; then ${version}; fi`
     )
-    const overwrite = existing === 'exists'
+    const overwrite = existing !== ''
     if (overwrite && !(await confirm())) return ''
+    await verifyTarget()
+    await checkSource()
 
     // A failed push may remove its target. Only rename a complete sibling into place.
     const temp = posix.join(posix.dirname(dest), '.hitools-' + randomUUID() + '.tmp')
     const staged = quote(temp)
     try {
-      await text(['push', file, temp], 300000)
+      stage?.(temp)
+      await transfer(temp, file, true)
+      await checkSource()
       // mv -n may return success when another file appeared during transfer.
       const mode = overwrite ? '-f' : '-n'
-      await shell(
-        `mv -T ${mode} ${staged} ${target} && ` +
+      const guard = overwrite
+        ? `current=$(${version}) && [ "$current" = ${quote(existing)} ] || { echo 目标文件已变化，请重新确认覆盖; exit 1; }; `
+        : ''
+      await mutateFile(
+        dest,
+        `[ -f ${staged} ] && [ ! -L ${staged} ] && [ "$(stat -c %s ${staged})" = "${source.size}" ] || ` +
+          '{ echo 上传大小与源文件不符，请重新上传; exit 1; }; ' +
+          guard +
+          `mv -T ${mode} ${staged} ${target} && ` +
           `{ [ ! -e ${staged} ] || { echo 目标文件已存在，请刷新后重试; exit 1; }; }`
       )
       return '上传完成'
     } catch (error) {
-      await shell('rm -f ' + staged).catch(() => {})
+      await mutateFile(dest, 'rm -f ' + staged).catch(() => {})
       throw error
     }
   }
@@ -87,73 +235,81 @@ export function client(path: string, serial: string) {
   }
 
   async function checkUser(expected: string) {
+    await verifyTarget()
     if (!expected || expected !== (await currentUser())) throw Error('Android 用户已切换，请刷新列表后重试')
   }
 
-  async function apps(dex: string, system: boolean, user: string): Promise<Package[]> {
-    const remote = '/data/local/tmp/hitools-' + randomUUID() + '.dex'
-    try {
-      await text(['push', dex, remote])
-      const cmd =
-        "trap 'rm -f " +
-        remote +
-        "' EXIT; chmod 444 " +
-        remote +
-        ' && CLASSPATH=' +
-        remote +
-        ' app_process / dev.hitools.device.Apps ' +
-        user +
-        ' ' +
-        (system ? 'all' : 'user')
-      const data = await bin(['shell', '-T', cmd], 60000, '\n')
-      return inventory(data.toString(), user)
-    } catch {
-      await shell('rm -f ' + remote).catch(() => {})
-      const list = (flag: string) => shell('pm list packages --user ' + user + ' ' + flag)
-      const [ids, builtIn, disabled] = await Promise.all([
-        list(system ? '' : '-3'),
-        system ? list('-s') : '',
-        list('-d')
-      ])
-      const set = (data: string) => new Set(data.split(/\r?\n/))
-      const sys = set(builtIn),
-        off = set(disabled)
-      return ids
-        .split(/\r?\n/)
-        .filter((line) => line.startsWith('package:') && packageId.test(line.slice(8)))
-        .map((line) => ({ id: line.slice(8), system: sys.has(line), enabled: !off.has(line) }))
-    }
+  async function basicApps(filter: string, user: string): Promise<Package[]> {
+    const system = filter !== 'user'
+    const list = (flag: string) => shell('pm list packages --user ' + user + ' ' + flag)
+    const [ids, builtIn, disabled] = await Promise.all([
+      list(system ? '' : '-3'),
+      system ? list('-s') : '',
+      list('-d')
+    ])
+    const set = (data: string) => new Set(data.split(/\r?\n/))
+    const sys = set(builtIn),
+      off = set(disabled)
+    return ids
+      .split(/\r?\n/)
+      .filter(
+        (line) =>
+          line.startsWith('package:') &&
+          packageId.test(line.slice(8)) &&
+          (filter === 'all' || filter === 'user' || line.slice(8) === filter)
+      )
+      .map((line) => ({ id: line.slice(8), system: sys.has(line), enabled: !off.has(line) }))
   }
 
-  async function sample() {
-    const data = metrics(await shell(metricsCommand))
-    if (packageId.test(data.foreground)) {
-      const gfx = await shell('dumpsys gfxinfo ' + data.foreground + ' | grep "Total frames rendered"').catch(
-        () => ''
+  async function layout(dex: string) {
+    const base = '/data/local/tmp/hitools-' + randomUUID()
+    const program = base + '.dex'
+    const tree = base + '.xml'
+    const complete = (xml: string) => xml.includes('<hierarchy') && xml.endsWith('</hierarchy>')
+    try {
+      await text(['push', dex, program])
+      const xml = await shell(
+        `umask 077; trap 'rm -f ${program} ${tree}' EXIT; chmod 444 ${program} && ` +
+          `CLASSPATH=${program}:/system/framework/uiautomator.jar app_process / dev.hitools.device.Layout ${tree} ` +
+          `&& [ -s ${tree} ] && cat ${tree}`,
+        8000
       )
-      const frame = gfx.match(/Total frames rendered:\s*(\d+)/)
-      if (frame) data.frames = +frame[1]
+      if (complete(xml)) return xml
+    } catch {
+      // A failed push or interrupted shell may not have installed its EXIT trap.
+      await shell(`rm -f ${program} ${tree}`, 3000).catch(() => {})
     }
-    return data
+
+    // Some ROMs restrict app_process. The stock CLI can exit successfully without writing a file.
+    const fallback = base + '-stock.xml'
+    const output = await shell(
+      `umask 077; trap 'rm -f ${fallback}' EXIT; result=$(uiautomator dump ${fallback} 2>&1); ` +
+        `if [ -s ${fallback} ]; then cat ${fallback}; else printf '%s' "$result"; fi`,
+      20000
+    )
+    if (complete(output)) return output
+    if (/could not get idle state/i.test(output)) throw Error('界面持续变化，请稍后刷新组件树。')
+    throw Error('未获取到组件树，请解锁设备并确认当前页面后重试。')
   }
-  async function capture(layout: boolean) {
-    let xml: string | undefined
-    if (layout) {
-      const tmp = '/data/local/tmp/hitools-' + randomUUID() + '.xml'
-      xml = await shell(
-        "trap 'rm -f " + tmp + "' EXIT; uiautomator dump " + tmp + ' >/dev/null && cat ' + tmp,
-        30000
-      )
-      if (!xml.includes('<hierarchy')) throw Error('无法读取布局，请解锁设备并等待界面静止后重试')
-    }
-    const png = await bin(['exec-out', 'screencap', '-p'])
+
+  async function capture(checkDisplay = false) {
+    const [png, display] = await Promise.all([
+      bin(['exec-out', 'screencap', '-p']),
+      checkDisplay
+        ? shell(
+            "dumpsys window displays | grep -E 'Display: mDisplayId=|cur=[0-9]+x|^[[:space:]]*mRotation='",
+            2000
+          )
+            .then(displayGeometry)
+            .catch(() => undefined)
+        : undefined
+    ])
     if (!isPng(png)) throw Error('无法截取设备屏幕')
-    return { image: 'data:image/png;base64,' + png.toString('base64'), xml }
+    return { image: 'data:image/png;base64,' + png.toString('base64'), display }
   }
 
   async function preview(file: string) {
-    const data = await bin(['shell', '-T', 'head -c 4194305 ' + file])
-    if (data.length > 4194304) throw Error('文件超过 4 MiB，请下载后查看')
+    const data = await bin(['shell', '-T', await fileCommand(file, 'head -c 4194305 ' + quote(file))])
     const type = isPng(data)
       ? 'png'
       : data[0] === 255 && data[1] === 216
@@ -163,15 +319,15 @@ export function client(path: string, serial: string) {
           : data.toString('ascii', 8, 12) === 'WEBP'
             ? 'webp'
             : null
+    if (type && data.length > 4194304) throw Error('图片过大，请下载后查看')
     if (type) return { image: 'data:image/' + type + ';base64,' + data.toString('base64') }
     if (data.includes(0)) throw Error('二进制文件，请下载后查看')
-    return { text: data.toString() }
+    return { text: data.toString('utf8', 0, 400004) }
   }
 
-  function stream(kind: StreamKind) {
-    const cmd =
-      kind === 'shell' ? ['shell', '-e', 'none', '-tt'] : ['logcat', '-v', 'threadtime', '-T', '300']
-    return spawn(path, [...args, ...cmd], { windowsHide: true })
+  function stream(kind: StreamKind, since?: string) {
+    const cmd = kind === 'shell' ? ['shell', '-e', 'none', '-tt'] : ['logcat', '-B', '-T', since ?? '300']
+    return spawn(path, [...args(), ...cmd], { windowsHide: true })
   }
   async function apk(pkg: string, user: string) {
     const source = (await shell('pm path --user ' + user + ' ' + pkg))
@@ -180,7 +336,33 @@ export function client(path: string, serial: string) {
     if (!source) throw Error('未找到 APK')
     return remotePath(source.slice(8))
   }
-  return { bin, text, shell, upload, currentUser, checkUser, apps, sample, capture, preview, stream, apk }
+  return {
+    isCurrent: current,
+    clearedUsage: (identity.clearedUsage ??= new Set<string>()),
+    bin,
+    text,
+    shell,
+    fileShell,
+    mutateFile,
+    mutationShell,
+    fileCommand,
+    streamFile,
+    pull,
+    upload,
+    currentUser,
+    checkUser,
+    hardwareSerial,
+    verifyTarget,
+    rootUid,
+    packageShell,
+    basicApps,
+    sample: () => readPerformance(shell),
+    layout,
+    capture,
+    preview,
+    stream,
+    apk
+  }
 }
 export function isPng(data: Buffer) {
   return data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))

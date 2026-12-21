@@ -1,18 +1,35 @@
 export interface Device {
+  sessionId?: number
+  transportId?: string
   serial: string
   state: string
   model: string
 }
+export interface DeviceInfo {
+  hardware: string
+  name: string
+  version: string
+  sdk: string
+}
+export type ManagerEvent = { kind: 'refresh' | 'closed' } | { kind: 'select'; serial: string }
+export type DeviceList = { devices: Device[]; error?: string }
 export interface Entry {
   name: string
+  version?: string
+  sourceVersion?: string
   dir: boolean
   bytes: number
   modified: number
+  mode: number
+  thumbnail?: string
 }
 export interface Package {
   id: string
+  partial?: boolean
+  key?: string
   label?: string
   icon?: string
+  defaultIcon?: boolean
   system: boolean
   enabled: boolean
   version?: string
@@ -31,30 +48,45 @@ export interface ProcessRow {
   pid: number
   user: string
   rss: number
+  cpu?: number
+  res?: string
   time: string
   name: string
   pkg?: string
 }
 export interface Sample {
+  user?: string
   uptime: number
   total: number
   used: number
   level: number
   temperature: number
   voltage: number
-  cpu: { id: string; total: number; idle: number; mhz?: number }[]
+  cpuTemperature?: number
+  cpu: { id: string; total: number; idle: number; mhz?: number; load?: number }[]
+  flips?: number
+  flipTime?: number
+  layerFrames?: { name: string; times: number[] }[]
   foreground: string
   frames?: number
 }
 export interface Capture {
   image: string
-  xml?: string
+  display?: { width?: number; height?: number; rotation?: number }
 }
 export interface AdbResults {
   devices: { path: string; devices: Device[] }
+  openManager: void
+  refreshManager: void
+  selectDevice: void
+  deviceInfo: DeviceInfo
+  wirelessMode: string
   choose: boolean
   connect: string
   disconnect: string
+  openAdbCli: string
+  restartAdb: string
+  rootMode: string
   overview: Record<string, string>
   key: string
   font: string
@@ -66,11 +98,20 @@ export interface AdbResults {
   rename: string
   delete: string
   preview: { text?: string; image?: string }
+  media: string
+  closeMedia: string
+  openFile: string
+  pullFolder: string
+  transfers: Transfer[]
+  revealDownload: string
   push: string
   pull: string
   apps: { user: string; rows: Package[] }
+  processApps: { user: string; rows: Package[] }
+  appUser: string
+  app: Package | null
   appInfo: string
-  install: string
+  install: string | PackageResult
   launch: string
   stopProcess: string
   stop: string
@@ -79,28 +120,88 @@ export interface AdbResults {
   clear: string
   uninstall: string
   exportApk: string
-  processes: { user: string; rows: ProcessRow[] }
+  processes: { user: string; rows: ProcessRow[]; packageRevision: number }
   sample: Sample
-  layout: Capture
+  layout: string
   screenshot: Capture
   savePng: string
+  copyPng: string
   clearLogs: string
 }
 export type AdbAction = keyof AdbResults
 export type StreamKind = 'shell' | 'logcat'
+export interface LogcatEntry {
+  seconds: number
+  nanos: number
+  pid: string
+  tid: string
+  level: string
+  tag: string
+  message: string
+}
 export interface AdbStream {
+  entries?: LogcatEntry[]
   id: string
   text: string
   ended?: boolean
 }
+export interface Transfer {
+  serial: string
+  id: string
+  type: '上传' | '下载'
+  source: string
+  destination: string
+  started: number
+  ended?: number
+  size?: number
+  done: number
+  status: '传输中' | '完成' | '失败' | '已取消'
+}
+export type PackageAction = 'launch' | 'stop' | 'disable' | 'enable' | 'clear' | 'exportApk' | 'uninstall'
+export interface PackageResult {
+  interrupted?: boolean
+  summary: string
+  completed: string[]
+  failures: string[]
+}
 export interface AdbBridge {
+  onManagerTheme: (receive: (theme: import('./settings').Theme) => void) => () => void
+  onManager: (receive: (event: ManagerEvent) => void) => () => void
+  onDevices: (receive: (list: DeviceList) => void) => () => void
+  runPackages: (
+    serial: string,
+    user: string,
+    action: PackageAction,
+    ids: string[]
+  ) => Promise<PackageResult | null>
+  installDrop: (serial: string, user: string, files: File[]) => Promise<AdbResults['install']>
+  onPackageUpdate: (
+    receive: (change: { serial: string; user: string; id: string; app: Package | null }) => void
+  ) => () => void
+  onPackageProgress: (
+    receive: (data: {
+      serial: string
+      user: string
+      operation: string
+      name: string
+      index: number
+      total: number
+    }) => void
+  ) => () => void
+  onAppsBatch: (
+    receive: (batch: AdbResults['apps'] & { serial: string; requestId: string }) => void
+  ) => () => void
+  uploadDrop: (serial: string, folder: string, files: File[]) => Promise<string>
+  onTransfer: (receive: (data: Transfer) => void) => () => void
   run: <K extends AdbAction>(
     serial: string,
     action: K,
     arg?: string,
-    value?: string
+    value?: string,
+    listedVersion?: string
   ) => Promise<AdbResults[K]>
-  start: (serial: string, kind: StreamKind, id: string) => void
+  start: (serial: string, kind: StreamKind, id: string, since?: string) => void
+  resize: (id: string, cols: number, rows: number) => void
   input: (id: string, text: string) => void
   stop: (id: string) => void
   subscribe: (receive: (data: AdbStream) => void) => () => void

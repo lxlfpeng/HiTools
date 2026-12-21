@@ -1,214 +1,438 @@
-import { useEffect, useState } from 'react'
-import {
-  ArrowLeft,
-  ArrowRight,
-  ArrowUp,
-  Folder,
-  File,
-  FolderPlus,
-  Download,
-  Upload,
-  Trash2,
-  House,
-  LayoutGrid,
-  List
-} from 'lucide-react'
-import type { Entry } from '../../../../shared/adb'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Eye, LayoutGrid, List, RefreshCw } from 'lucide-react'
+import FileList, { type IFile } from 'luna-file-list'
+import LunaFileList from 'luna-file-list/react'
+import PathBar from 'luna-path-bar/react'
+import Split, { LunaSplitPaneItem as Pane } from 'luna-split-pane/react'
+import escape from 'licia/escape'
+import mime from 'licia/mime'
+import 'luna-icon-list/css'
+import 'luna-data-grid/css'
+import 'luna-file-list/css'
+import 'luna-path-bar/css'
+import 'luna-split-pane/css'
+import type { Entry, AdbResults, Transfer } from '../../../../shared/adb'
 import { FlatDialog } from '../../components/FlatDialog'
-import { bytes, FieldDialog, Filter, matches, Refresh, Status, useRead } from './common'
-const home = '/sdcard'
+import { Menu, type Popup } from '../../components/widgets'
+import { useApp } from '../../store'
+import { bridge, FieldDialog, Filter, reason, Target, matches } from './common'
+import { FilePreview } from './FilePreview'
+import { FileTransfers, useTransfers } from './FileTransfers'
+import './files.scss'
+
+FileList.i18n.locale('zh-CN')
+const layoutKey = 'hitools.adb.files.layout'
+function layout() {
+  let saved
+  try {
+    saved = JSON.parse(localStorage.getItem(layoutKey) || '{}')
+  } catch {}
+  const weight = (n: number) => (Number.isFinite(n) && n > 0 && n < 100 ? n : 30)
+  return {
+    list: saved?.list === true,
+    preview: saved?.preview !== false,
+    transfers: saved?.transfers === true,
+    right: weight(saved?.right),
+    bottom: weight(saved?.bottom)
+  }
+}
+function toFile(row: Entry) {
+  const ext = row.name.split('.').pop()!.toLowerCase()
+  // Luna interpolates names into markup. Keep the original separately for every device operation.
+  return {
+    name: escape(row.name),
+    entry: row,
+    directory: row.dir,
+    mtime: new Date(row.modified),
+    mode: row.mode,
+    size: row.dir ? undefined : row.bytes,
+    thumbnail: row.thumbnail,
+    mime: /^(json|xml|log|md|csv)$/.test(ext) ? 'text/plain' : mime(ext)
+  }
+}
+const entry = (file: IFile) => (file as ReturnType<typeof toFile>).entry
+const root = '/'
+function clean(path: string) {
+  const parts: string[] = []
+  for (const part of path.split('/')) {
+    if (part === '..') parts.pop()
+    else if (part && part !== '.') parts.push(part)
+  }
+  return '/' + parts.join('/')
+}
+
 export function Files() {
-  const [history, setHistory] = useState([home])
+  const { serial, active } = useContext(Target)
+  const theme = useApp((s) => (s.prefs.theme === 'system' ? 'auto' : s.prefs.theme))
+  const [prefs, save] = useState(layout)
+  function update(change: Partial<typeof prefs>) {
+    save((old) => ({ ...old, ...change }))
+  }
+  useEffect(() => {
+    localStorage.setItem(layoutKey, JSON.stringify(prefs))
+  }, [prefs])
+  const [history, setHistory] = useState([root])
   const [index, setIndex] = useState(0)
   const path = history[index]
-  const [address, setAddress] = useState(path)
-  const editing = address !== path
-  const [query, setQuery] = useState('')
-  const [grid, setGrid] = useState(false)
-  const [name, setName] = useState('')
-  const [dialog, show] = useState('')
-  const [preview, setPreview] = useState('')
-  const s = useRead('files', path)
-  const list = s.data?.rows.filter((item) => matches(item.name, query)) || []
-  const current = editing ? undefined : list.find((item) => item.name === name)
-  const full = (file: string) => path.replace(/\/+$/, '') + '/' + file
+  const [data, setData] = useState<AdbResults['files']>()
+  const [selected, select] = useState<Entry>()
+  const [query, filter] = useState('')
+  const [dialog, show] = useState<'mkdir' | 'rename' | 'preview'>()
+  const [popup, setPopup] = useState<Popup>()
+  const [busy, setBusy] = useState(false)
+  const [reading, setReading] = useState(false)
+  const [error, fail] = useState('')
+  const [message, notice] = useState('')
+  const [dragging, highlight] = useState(false)
+  const [editing, edit] = useState(false)
+  const [barVersion, resetBar] = useState(0)
+  const bar = useRef<HTMLDivElement>(null)
+  const generation = useRef(0)
+  const transfers = useTransfers(serial)
+  const locked = busy || reading || editing || !active || !data
+  const full = (file: Entry) => (path === '/' ? '' : path) + '/' + file.name
+  const files = useMemo(
+    () => data?.rows.filter((file) => matches(file.name, query)).map(toFile) || [],
+    [data, query]
+  )
   useEffect(() => {
-    if (!s.active) setPreview('')
-  }, [s.active])
-  function select(next: string) {
-    setName(next)
-    if (next !== name) setPreview('')
+    const input = bar.current?.querySelector('input')
+    if (!input) return
+    input.setAttribute('aria-label', '设备路径')
+    // Luna trims the input before its change event. Android path components may end
+    // in spaces, so commit the raw value in the capture phase and keep breadcrumbs native.
+    function commit(e: Event) {
+      e.stopImmediatePropagation()
+      const value = (e.currentTarget as HTMLInputElement).value
+      edit(false)
+      if (value === path) resetBar((v) => v + 1)
+      else void go(value)
+    }
+    input.addEventListener('blur', commit, true)
+    return () => input.removeEventListener('blur', commit, true)
+  }, [barVersion, path])
+  async function go(next: string, at?: number) {
+    const target = clean(next)
+    const id = ++generation.current
+    setReading(true)
+    fail('')
+    notice('')
+    edit(false)
+    setPopup(undefined)
+    try {
+      const listing = await bridge.run(serial, 'files', target)
+      if (id !== generation.current) return
+      if (at !== undefined) setIndex(at)
+      else if (target !== path) {
+        setHistory([...history.slice(0, index + 1), target])
+        setIndex(index + 1)
+      }
+      setData(listing)
+      select(undefined)
+      filter('')
+    } catch (e) {
+      if (id === generation.current) fail(reason(e))
+    } finally {
+      if (id === generation.current) {
+        setReading(false)
+        resetBar((v) => v + 1)
+      }
+    }
   }
-  function go(next: string, at?: number) {
-    if (s.busy) return
-    const target = next.replace(/\/+/g, '/').replace(/\/$/, '') || '/'
-    if (at !== undefined) setIndex(at)
-    else if (target !== path) {
-      setHistory([...history.slice(0, index + 1), target])
-      setIndex(index + 1)
-    } else s.refresh()
-    setAddress(target)
-    setQuery('')
-    select('')
+  useEffect(() => {
+    if (active) void go(path)
+    else {
+      show(undefined)
+      setPopup(undefined)
+      highlight(false)
+    }
+    return () => {
+      generation.current++
+    }
+  }, [active])
+  useEffect(() => {
+    if (!message) return
+    const timer = setTimeout(() => notice(''), 4500)
+    return () => clearTimeout(timer)
+  }, [message])
+  async function perform(task: Promise<string>, refresh = false) {
+    setBusy(true)
+    notice('')
+    fail('')
+    let result = '',
+      problem = ''
+    try {
+      result = await task
+    } catch (e) {
+      problem = reason(e)
+    }
+    if (refresh) await go(path)
+    if (result) notice(result)
+    if (problem) fail(problem)
+    setBusy(false)
   }
-  function open(file?: Entry) {
-    if (!file || editing || s.busy) return
-    if (file.dir) return go(full(file.name))
-    select(file.name)
-    setPreview(file.name)
+  async function openDestination(row: Transfer) {
+    if (row.type === '上传') {
+      await go(row.destination.slice(0, row.destination.lastIndexOf('/')) || root)
+      return
+    }
+    try {
+      await bridge.run(serial, 'revealDownload', row.id)
+    } catch (e) {
+      notice('')
+      fail(reason(e))
+    }
+  }
+  function open(file: Entry) {
+    if (locked) return
+    if (file.dir) return void go(full(file))
+    select(file)
+    if (/\.(pdf|webm|mkv|mov|mp4|avi|m4v)$/i.test(file.name)) show('preview')
+    else if (/\.(txt|log|csv|md|json|xml|png|gif|bmp|webp|jpe?g|wav|mp3|flac|m4a)$/i.test(file.name))
+      void perform(
+        bridge.run(serial, 'openFile', full(file), String(file.bytes), file.sourceVersion ?? file.version)
+      )
+    else show('preview')
+  }
+  function menu(event: MouseEvent, file?: IFile) {
+    event.preventDefault()
+    if (locked) return
+    const row = file && entry(file)
+    select(row)
+    setPopup({
+      x: event.clientX,
+      y: event.clientY,
+      items: row
+        ? [
+            { title: '打开', run: () => open(row) },
+            ...(!row.dir ? [{ title: '预览', run: () => show('preview') }] : []),
+            {
+              title: '下载',
+              run: () =>
+                perform(
+                  bridge.run(
+                    serial,
+                    row.dir ? 'pullFolder' : 'pull',
+                    full(row),
+                    String(row.bytes),
+                    row.sourceVersion ?? row.version
+                  )
+                )
+            },
+            { title: '复制路径', run: () => window.desktop.copyText(full(row)) },
+            null,
+            { title: '删除', run: () => perform(bridge.run(serial, 'delete', full(row), row.version), true) },
+            { title: '重命名', run: () => show('rename') }
+          ]
+        : [
+            { title: '上传', run: () => perform(bridge.run(serial, 'push', path), true) },
+            { title: '新建文件夹', run: () => show('mkdir') },
+            { title: '刷新', run: () => go(path) }
+          ]
+    })
   }
   return (
-    <>
-      <div className="adb-bar">
-        <button title="后退" disabled={!index} onClick={() => go(history[index - 1], index - 1)}>
-          <ArrowLeft size={15} />
+    <div className="device-files">
+      <div className="device-toolbar">
+        <button
+          title="传输"
+          className={transfers.some((t) => !t.ended) ? 'running' : ''}
+          aria-pressed={prefs.transfers}
+          onClick={() => update({ transfers: !prefs.transfers })}
+        >
+          <ArrowUpDown />
+        </button>
+        <i />
+        <button
+          title="后退"
+          disabled={busy || reading || !index}
+          onClick={() => go(history[index - 1], index - 1)}
+        >
+          <ArrowLeft />
         </button>
         <button
           title="前进"
-          disabled={index >= history.length - 1}
+          disabled={busy || reading || index >= history.length - 1}
           onClick={() => go(history[index + 1], index + 1)}
         >
-          <ArrowRight size={15} />
+          <ArrowRight />
         </button>
         <button
           title="上一级"
-          disabled={path === '/'}
+          disabled={busy || reading || path === '/'}
           onClick={() => go(path.slice(0, path.lastIndexOf('/')))}
         >
-          <ArrowUp size={15} />
+          <ArrowUp />
         </button>
-        <button title="内部存储" onClick={() => go(home)}>
-          <House size={15} />
+        <button title="刷新" disabled={busy || reading} onClick={() => go(path)}>
+          <RefreshCw />
         </button>
-        <input
-          className="spacer"
-          aria-label="设备路径"
-          title="按 Enter 打开路径，按 Esc 取消编辑"
-          value={address}
-          onChange={(e) => setAddress(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return
-            if (e.key === 'Enter') go(address)
-            if (e.key === 'Escape') setAddress(path)
+        <div
+          ref={bar}
+          className="device-path"
+          inert={busy || reading}
+          onInput={() => edit(true)}
+          onBlurCapture={() => edit(false)}
+          onKeyDownCapture={(e) => {
+            if (e.nativeEvent.isComposing) return e.stopPropagation()
+            if (!(e.target instanceof HTMLInputElement) || !['Enter', 'Escape'].includes(e.key)) return
+            e.stopPropagation()
+            e.preventDefault()
+            if (e.key === 'Escape') e.target.value = path
+            e.target.blur()
+          }}
+        >
+          <PathBar
+            key={barVersion}
+            rootLabel="存储"
+            theme={theme}
+            path={path}
+            onChange={(next) => void go(next)}
+          />
+        </div>
+        <Filter
+          value={query}
+          set={(q) => {
+            filter(q)
+            select(undefined)
           }}
         />
-        <Refresh state={s} />
-        <Filter value={query} set={setQuery} />
-        <button title="列表视图" aria-pressed={!grid} onClick={() => setGrid(false)}>
-          <List size={16} />
+        <i />
+        <button
+          title="图标视图"
+          aria-pressed={!prefs.list}
+          onClick={() => {
+            select(undefined)
+            update({ list: false })
+          }}
+        >
+          <LayoutGrid />
         </button>
-        <button title="图标视图" aria-pressed={grid} onClick={() => setGrid(true)}>
-          <LayoutGrid size={16} />
+        <button
+          title="列表视图"
+          aria-pressed={prefs.list}
+          onClick={() => {
+            select(undefined)
+            update({ list: true })
+          }}
+        >
+          <List />
         </button>
-      </div>
-      <div className="adb-bar">
-        <button disabled={editing || s.busy || !s.data} onClick={() => show('mkdir')}>
-          <FolderPlus size={15} />
-          新建文件夹
-        </button>
-        <button disabled={editing || s.busy || !s.data} onClick={() => s.run('push', path, '', true)}>
-          <Upload size={15} />
-          上传
-        </button>
-        <button disabled={s.busy || !current} onClick={() => open(current)}>
-          {current?.dir ? '打开' : '预览'}
-        </button>
-        <button disabled={s.busy || !current || current.dir} onClick={() => s.run('pull', full(name))}>
-          <Download size={15} />
-          下载
-        </button>
-        <button disabled={s.busy || !current} onClick={() => show('rename')}>
-          重命名
-        </button>
-        <button disabled={!current} onClick={() => window.desktop.copyText(full(name))}>
-          复制路径
-        </button>
-        <button disabled={s.busy || !current} onClick={() => s.run('delete', full(name), '', true)}>
-          <Trash2 size={14} />
-          删除
+        <i />
+        <button title="预览" aria-pressed={prefs.preview} onClick={() => update({ preview: !prefs.preview })}>
+          <Eye />
         </button>
       </div>
-      <div className="adb-scroll">
-        {grid ? (
-          <div className="adb-grid">
-            {list.map((file) => (
-              <button
-                key={file.name}
-                title={file.name}
-                aria-selected={file === current}
-                onClick={() => select(file.name)}
-                onDoubleClick={() => open(file)}
-              >
-                {file.dir ? <Folder size={36} color="var(--accent-link)" /> : <File size={36} />}
-                <span>{file.name}</span>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>名称</th>
-                <th>大小</th>
-                <th>修改时间</th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.map((file) => (
-                <tr
-                  key={file.name}
-                  aria-selected={file === current}
-                  onClick={() => select(file.name)}
-                  onDoubleClick={() => open(file)}
+      <div className="device-panes">
+        <Split direction="vertical" onResize={([a, b]) => update({ bottom: (b * 100) / (a + b) })}>
+          <Pane weight={100 - prefs.bottom} minSize={170}>
+            <Split onResize={([a, b]) => update({ right: (b * 100) / (a + b) })}>
+              <Pane weight={100 - prefs.right} minSize={320}>
+                <div
+                  className={'device-list' + (dragging ? ' drop' : '')}
+                  onDragOver={(e) => {
+                    e.preventDefault()
+                    if (!locked && e.dataTransfer.types.includes('Files')) {
+                      e.dataTransfer.dropEffect = 'copy'
+                      highlight(true)
+                    }
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) highlight(false)
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    highlight(false)
+                    const files = Array.from(e.dataTransfer.files)
+                    if (!locked && files.length) void perform(bridge.uploadDrop(serial, path, files), true)
+                  }}
                 >
-                  <td>
-                    <div className="adb-cell">
-                      {file.dir ? <Folder size={17} color="var(--accent-link)" /> : <File size={16} />}
-                      {file.name}
+                  <LunaFileList
+                    key={String(prefs.list)}
+                    theme={theme}
+                    listView={prefs.list}
+                    files={files}
+                    columns={['name', 'mode', 'mtime', 'type', 'size']}
+                    onSelect={(file) => select(entry(file))}
+                    onDeselect={() => select(undefined)}
+                    onDoubleClick={(_, file) => open(entry(file))}
+                    onContextMenu={menu}
+                  />
+                  {!files.length && (
+                    <div className="device-placeholder">
+                      {reading ? '正在读取…' : query ? '没有匹配的文件' : '没有文件'}
                     </div>
-                  </td>
-                  <td>{file.dir ? '—' : bytes(file.bytes)}</td>
-                  <td>{new Date(file.modified).toLocaleString()}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-        {!list.length && !s.reading && <p className="adb-placeholder">{s.error || '没有文件'}</p>}
+                  )}
+                  {dragging && <div className="device-placeholder">松开以上传到 {path}</div>}
+                </div>
+              </Pane>
+              <Pane weight={prefs.right} minSize={180} visible={prefs.preview} className="device-preview">
+                {active && prefs.preview && dialog !== 'preview' && (
+                  <FilePreview
+                    key={selected?.name}
+                    file={selected}
+                    serial={serial}
+                    theme={theme}
+                    path={selected ? full(selected) : path}
+                  />
+                )}
+              </Pane>
+            </Split>
+          </Pane>
+          <Pane visible={prefs.transfers} weight={prefs.bottom} minSize={100} className="device-transfers">
+            {prefs.transfers && (
+              <FileTransfers
+                rows={transfers}
+                navigating={busy || reading || editing}
+                openDestination={openDestination}
+              />
+            )}
+          </Pane>
+        </Split>
       </div>
-      <Status state={editing ? { ...s, message: '按 Enter 打开路径，按 Esc 取消编辑' } : s}>
-        {s.data?.partial ? '部分条目无权读取　' : ''}
-        {list.length} 项　{current ? full(name) : path}
-      </Status>
-      {dialog && (
+      {(error || message || busy || (data?.partial && path !== root)) && (
+        <div className="adb-status" role="status">
+          <span className={error ? 'error' : ''} title={error || message}>
+            {error || (busy ? '正在执行…' : message || '部分条目无权读取')}
+          </span>
+          {(error || message) && (
+            <button
+              onClick={() => {
+                notice('')
+                fail('')
+              }}
+            >
+              关闭
+            </button>
+          )}
+        </div>
+      )}
+      {active &&
+        popup &&
+        createPortal(
+          <Menu popup={popup} close={() => setPopup(undefined)} />,
+          document.querySelector('.shell')!
+        )}
+      {active && dialog && dialog !== 'preview' && (
         <FieldDialog
           title={dialog === 'mkdir' ? '新建文件夹' : '重命名'}
-          initial={dialog === 'mkdir' ? '' : name}
-          close={() => show('')}
-          submit={(v) =>
-            dialog === 'mkdir' ? s.run('mkdir', path, v, true) : s.run('rename', full(name), v, true)
-          }
+          initial={dialog === 'mkdir' ? '' : selected?.name}
+          close={() => show(undefined)}
+          submit={(name) => {
+            if (dialog === 'mkdir') void perform(bridge.run(serial, 'mkdir', path, name), true)
+            else if (selected && name !== selected.name)
+              void perform(bridge.run(serial, 'rename', full(selected), name, selected.version), true)
+          }}
         />
       )}
-      {s.active && preview && current?.name === preview && (
-        <Preview key={full(preview)} path={full(preview)} name={preview} close={() => setPreview('')} />
+      {active && dialog === 'preview' && selected && (
+        <FlatDialog title={selected.name} width={800} onCancel={() => show(undefined)}>
+          <div className="device-preview large">
+            <FilePreview serial={serial} theme={theme} file={selected} path={full(selected)} />
+          </div>
+        </FlatDialog>
       )}
-    </>
-  )
-}
-
-// Keep the response in the selected file's lifetime, including while it is loading.
-function Preview({ path, name, close }: { path: string; name: string; close: () => void }) {
-  const state = useRead('preview', path)
-  const preview = state.data
-  if (!preview && !state.error) return <Status state={state}>正在预览 {name}</Status>
-  return (
-    <FlatDialog title={name} width={680} onCancel={close}>
-      {preview?.image ? (
-        <img className="adb-preview" src={preview.image} />
-      ) : (
-        <pre className="flat-description">{state.error || preview?.text}</pre>
-      )}
-    </FlatDialog>
+    </div>
   )
 }

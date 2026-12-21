@@ -1,0 +1,46 @@
+.adb .device-processes {
+  [data-theme='dark'] & {
+    --files-hover: #1e1e1e;
+  }
+  .device-toolbar {
+    white-space: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    label {
+      display: flex;
+      align-items: center;
+    }
+    button,
+    label {
+      flex: none;
+    }
+    button.stop-process {
+      width: auto;
+      padding-inline: 9px;
+      background: var(--files-hover);
+      border: 1px solid var(--luna-color-border);
+      &:enabled:hover {
+        background: var(--files-active);
+      }
+    }
+  }
+  .device-list {
+    flex: 1;
+    .luna-data-grid {
+      .luna-data-grid-resizer {
+        height: 21px;
+        bottom: auto;
+      }
+      th,
+      td {
+        padding-inline: 4px;
+      }
+      td img {
+        width: 14px;
+        height: 14px;
+        margin: 1px 2px 0 0;
+        vertical-align: top;
+      }
+    }
+  }
+}
