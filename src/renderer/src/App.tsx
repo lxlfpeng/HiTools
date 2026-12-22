@@ -231,7 +231,7 @@ function Dialogs() {
           </div>
           <div className="option">
             <span>
-              HiTools Electron<small>版本 {version}</small>
+              HiTools<small>版本 {version}</small>
             </span>
             <img width={42} src={logo} alt="" />
           </div>

@@ -1,4 +1,4 @@
-# HiTools Electron
+# HiTools
 
 独立的开发者桌面工具箱，当前版本为 2.0.0。项目沿用 HiTools 图标，源码、构建和偏好设置均与 Swing 工程分开。
 

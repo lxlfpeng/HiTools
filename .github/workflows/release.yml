@@ -74,9 +74,13 @@ jobs:
       - name: Verify bundled ADB
         run: |
           case "$RUNNER_OS" in
-            macOS) adb=(release/mac*/"HiTools Electron.app/Contents/Resources/adb/darwin/adb") ;;
-            Windows) adb=(release/win*unpacked/resources/adb/win32/adb.exe) ;;
-            Linux) adb=(release/linux*unpacked/resources/adb/linux/adb) ;;
+            macOS) adb=(release/mac*/"HiTools.app/Contents/Resources/adb/darwin/adb") ;;
+            Windows)
+              test -s release/win*unpacked/HiTools.exe
+              adb=(release/win*unpacked/resources/adb/win32/adb.exe) ;;
+            Linux)
+              test -x release/linux*unpacked/HiTools
+              adb=(release/linux*unpacked/resources/adb/linux/adb) ;;
           esac
           dir=$(dirname "${adb[0]}")
           test -s "$dir/NOTICE.txt"
@@ -88,8 +92,9 @@ jobs:
       - name: Verify macOS executable architecture and signature
         if: runner.os == 'macOS'
         run: |
-          app=(release/mac*/"HiTools Electron.app")
-          lipo "${app[0]}/Contents/MacOS/HiTools Electron" -verify_arch ${{ matrix.arch }}
+          app=(release/mac*/"HiTools.app")
+          [[ "$(plutil -extract CFBundleDisplayName raw -o - "${app[0]}/Contents/Info.plist")" == HiTools ]]
+          lipo "${app[0]}/Contents/MacOS/HiTools" -verify_arch ${{ matrix.arch }}
           lipo "${app[0]}/Contents/Resources/adb/darwin/adb" -verify_arch ${{ matrix.arch }}
           codesign --verify --deep --strict "${app[0]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -132,5 +137,16 @@ jobs:
           notes="docs/releases/$GITHUB_REF_NAME.md"
           args=(--generate-notes)
           if [[ -f "$notes" ]]; then args=(--notes-file "$notes"); fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
-            --title "HiTools $GITHUB_REF_NAME" "${args[@]}" installers/*
+          # Never let a stale run overwrite packages from a newer build of this tag.
+          tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          [[ "$tag_commit" == "$(git rev-parse HEAD)" ]]
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" installers/HiTools-* --clobber
+            gh release upload "$GITHUB_REF_NAME" installers/SHA256SUMS.txt --clobber
+            if [[ -f "$notes" ]]; then
+              gh release edit "$GITHUB_REF_NAME" --notes-file "$notes" --latest
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
+              --title "HiTools $GITHUB_REF_NAME" "${args[@]}" installers/*
+          fi

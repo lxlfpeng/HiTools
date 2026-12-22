@@ -64,7 +64,7 @@ npm test
 npm run build
 npx --no-install electron-builder --win --x64 --dir --publish never
 node --experimental-strip-types tests/apkDistribution.mjs release/win-unpacked/resources
-$env:HITOOLS_EXECUTABLE = (Resolve-Path 'release/win-unpacked/HiTools Electron.exe').Path
+$env:HITOOLS_EXECUTABLE = (Resolve-Path 'release/win-unpacked/HiTools.exe').Path
 node tests/apkCenter.mjs
 node tests/smoke.mjs
 ```

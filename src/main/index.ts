@@ -18,12 +18,13 @@ protocol.registerSchemesAsPrivileged([
   }
 ])
 const mac = process.platform === 'darwin'
+// Keep the existing profile so upgrades retain preferences and saved sessions.
 const profile =
   app.commandLine.getSwitchValue('user-data-dir') || join(app.getPath('appData'), 'HiTools-Electron')
 mkdirSync(profile, { recursive: true })
 app.setPath('userData', profile)
 app.setPath('sessionData', profile)
-app.setName('HiTools Electron')
+app.setName('HiTools')
 const file = join(profile, 'preferences.json')
 const devURL = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
 let main: BrowserWindow | null = null

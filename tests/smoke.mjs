@@ -43,6 +43,8 @@ async function start() {
   })
   page.setDefaultTimeout(4000)
   await page.locator('.shell').waitFor()
+  assert.equal(await app.evaluate(({ app }) => app.getName()), 'HiTools')
+  assert.equal(await page.title(), 'HiTools')
   return page
 }
 try {
@@ -243,6 +245,9 @@ try {
   assert.equal(await page.locator('.batch-grid tbody tr').count(), 3)
   await page.getByTitle('后退').click()
   await page.getByTitle('设置', { exact: true }).click()
+  const version = await app.evaluate(({ app }) => app.getVersion())
+  const about = page.getByRole('dialog').locator('.option').filter({ hasText: '版本' })
+  assert.equal(await about.textContent(), 'HiTools版本 ' + version)
   await page.getByText('深色', { exact: true }).click()
   await page.keyboard.press('Escape')
   await page.getByRole('dialog').waitFor({ state: 'hidden' })

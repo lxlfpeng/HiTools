@@ -1,5 +1,5 @@
 appId: dev.hitools.electron
-productName: HiTools Electron
+productName: HiTools
 directories:
   output: release
 files:
@@ -16,6 +16,7 @@ mac:
 win:
   target: nsis
 linux:
+  executableName: HiTools
   target: AppImage
   category: Development
 extraResources:
