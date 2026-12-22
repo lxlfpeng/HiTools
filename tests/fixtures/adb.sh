@@ -2,6 +2,10 @@
 # Isolated ADB fixture for adbRegressions.mjs. Never contact the host's ADB server.
 set -eu
 cd "$(dirname "$0")"
+if [ "$1" = version ]; then
+  echo 'Android Debug Bridge version 1.0.41'
+  exit 0
+fi
 if [ "$1" = devices ]; then
   if [ -e scan-error ]; then exit 1; fi
   if [ -f slow-scan ]; then

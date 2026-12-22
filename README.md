@@ -26,6 +26,8 @@ npm run dev
 | `npm run test:screencast:soak` | 模拟连续视频和延迟控制连接，默认开关 10 轮，最后一轮持续 120 秒。可通过 `CAST_CYCLES` 和 `CAST_SECONDS` 调整。指定 `HITOOLS_ADB_SERIAL` 时只运行一轮真机监测，不做反控 |
 | `node tests/screencastPair.mjs emulator-5650 emulator-5652` | 构建后在两台已解锁的临时模拟器上测试同步控制和停止。将参数替换成测试模拟器的实际序列号，会打开系统设置并发送主页键 |
 | `node tests/screencastPair.mjs 序列号一 序列号二 --observe` | 构建后仅验证两台同方向设备的画面能否并行保持 30 秒，以及能否识别同步目标。不启用同步或发送按键、触摸 |
+| `npm run fetch:adb` | 为本地开发准备当前平台的内置 ADB。生成安装包时会自动准备目标平台的 ADB |
+| `npm run test:adb:settings` | 在 macOS 或 Linux 桌面用隔离服务验证来源选择、协议冲突保护、失效回退和连接状态刷新 |
 | `npm run fetch:scrcpy` | 重新下载锁定版本的官方服务端，SHA-256 校验通过后写入 build 目录 |
 | `npm run test:adb:regressions` | 在 macOS 或 Linux 桌面用临时 ADB 测试程序验证传输冲突、进程归属、用户切换、设备刷新、无线断开、日志归属和界面操作，无需连接设备 |
 | `HITOOLS_ADB_SERIAL=emulator-5554 npm run test:adb` | 用指定的已解锁 Android 测试模拟器验证九个 ADB 页面 |
@@ -216,7 +218,17 @@ TypeScript 实现参考 [1Password SPG](https://github.com/1Password/spg/tree/20
 
 ## ADB 管理
 
-打开「Android 工具 → ADB 管理」后开始查找本机 Android SDK 和 PATH 中的 ADB。找不到时点击右上角齿轮选择 `platform-tools/adb`（Windows 下为 `adb.exe`）。自定义路径保存在用户配置目录的 `adb-path.txt`。安装包不含 ADB 可执行文件。
+打开「Android 工具 → ADB 管理」，点击右上角齿轮设置 ADB 来源。
+
+- **自动查找本机 ADB**（默认）依次检查 `ANDROID_HOME`、`ANDROID_SDK_ROOT`、常用 SDK 目录、Homebrew 和 PATH。跳过无法通过版本检查的程序，没有可用的本机版本时使用内置 ADB。
+- **使用内置 ADB** 固定使用安装包附带的版本，无需单独安装 Android SDK。
+- **自定义路径** 通过「浏览…」选择可信的 `adb` 或 `adb.exe`。路径失效时会提示重新选择。
+
+「重新检测」更新候选程序的来源、版本和可复制路径。「测试连接」显示发现和在线的设备数量。当前使用的 ADB 随设备扫描更新状态，其他候选程序显示最近一次测试结果。自动模式下，如果正在使用的程序被删除、替换或失去执行权限，下一次扫描会重新查找。普通设备掉线不会触发来源切换。
+
+测试连接、保存设置和扫描设备前，HiTools 先以只读方式检查已有 ADB 服务的协议版本。如果协议不兼容或服务响应异常，会提示错误并停止本次操作，避免客户端自动重启服务。请改选兼容的 ADB。切换可执行文件会结束 HiTools 当前的终端、投屏和传输，录屏期间请先停止录屏再切换。来源和自定义路径保存到用户配置目录的 `adb-source.json`，兼容旧版 `adb-path.txt`。
+
+打包时 [bundle-adb.cjs](scripts/bundle-adb.cjs) 根据目标平台下载 Google Platform Tools 37.0.1 并校验 SHA-256，仅提取 ADB、Windows 所需 DLL、NOTICE 和版本信息到应用资源目录的 `adb/<平台>`。构建机需要 `curl`，已校验的压缩包缓存在 `build/.adb-cache`。离线构建可将 `HITOOLS_PLATFORM_TOOLS_ZIP` 指向相同版本和平台的原始 ZIP。
 
 连接 USB 调试设备并授权，或从设备管理器输入无线调试地址。新设备先用无线配对端口和配对码配对，再使用连接端口连接。列表每 4 秒刷新，已选设备掉线后需手动选择其他设备。
 

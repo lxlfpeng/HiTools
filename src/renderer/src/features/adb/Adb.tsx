@@ -9,6 +9,7 @@ import { Overview, HostButtons, type OverviewControls } from './Overview'
 import { Files } from './Files'
 import { Applications } from './Applications'
 import { PackageReports } from './usePackages'
+import { AdbSettings } from './AdbSettings'
 import { Processes } from './Processes'
 import { Performance } from './Performance'
 import { Screen, Layout } from './Screen'
@@ -136,19 +137,12 @@ export default function Adb() {
     }
   }, [visible, managing, busy, revision])
 
-  async function action(
-    kind: 'choose' | 'connect' | 'disconnect' | 'openAdbCli' | 'rootMode' | 'restartAdb',
-    arg = ''
-  ) {
+  async function action(kind: 'connect' | 'disconnect' | 'openAdbCli' | 'rootMode' | 'restartAdb', arg = '') {
     show(null)
     setBusy(true)
     setInfo('')
     try {
       const result = await bridge.run(serial, kind, arg, kind === 'connect' ? code.trim() : '')
-      if (kind === 'choose' && result) {
-        setDevices([])
-        select('')
-      }
       if ((kind === 'restartAdb' || kind === 'rootMode') && result) setDevices([])
       if (kind === 'connect' && !code.trim()) select(arg)
       if (typeof result === 'string') setInfo(result)
@@ -299,9 +293,7 @@ export default function Adb() {
             <Smartphone size={42} />
             <h2>{busy ? '正在连接…' : hint}</h2>
             <p>
-              {failure
-                ? '从 Android SDK 的 platform-tools 目录选择 adb。'
-                : '开启 USB 调试并连接设备，或使用无线调试。'}
+              {failure ? '请在 ADB 设置中检查来源并测试连接。' : '开启 USB 调试并连接设备，或使用无线调试。'}
             </p>
             <div className="adb-bar">
               <button onClick={() => show('connect')} disabled={busy}>
@@ -316,14 +308,22 @@ export default function Adb() {
         </>
       )}
       {dialog === 'settings' && (
-        <FlatDialog title="ADB 设置" width={470} onCancel={() => show(null)}>
-          <p>当前 ADB 路径</p>
-          <p className="flat-description adb-tip">{path || '未找到可用程序'}</p>
-          <div className="adb-bar">
-            <button onClick={() => action('choose', 'auto')}>自动查找</button>
-            <button onClick={() => action('choose')}>选择本机 ADB…</button>
-          </div>
-        </FlatDialog>
+        <AdbSettings
+          path={path}
+          devices={devices}
+          failure={failure}
+          onClose={() => show(null)}
+          onSaved={(changed) => {
+            show(null)
+            if (changed) {
+              setDevices([])
+              select('')
+              setPath('')
+            }
+            setInfo('ADB 设置已保存')
+            refresh((n) => n + 1)
+          }}
+        />
       )}
       {dialog === 'connect' && (
         <FlatDialog

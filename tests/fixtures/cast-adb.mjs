@@ -3,6 +3,7 @@ import net from 'node:net'
 import { join } from 'node:path'
 const path = (name) => join(import.meta.dirname, name)
 const args = process.argv.slice(2)
+if (args[0] === 'version') console.log('Android Debug Bridge version 1.0.41')
 const other = args[1] === '2'
 // Exercise the compatibility path on the second device only.
 if (other && args.includes('-T')) {

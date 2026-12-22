@@ -30,6 +30,8 @@
     "test:json": "npm run build && node --experimental-strip-types --expose-gc tests/jsonEndings.mjs && node tests/jsonEntity.mjs && node tests/jsonParity.mjs && node tests/jsonLarge.mjs",
     "test:json:large": "npm run build && node tests/jsonLarge.mjs",
     "test:review": "npm run build && node tests/regressions.mjs",
+    "fetch:adb": "node scripts/bundle-adb.cjs",
+    "test:adb:settings": "npm run fetch:adb && npm run build && node tests/adbSourceWindow.mjs && node --test tests/adbSourceRegressions.mjs",
     "fetch:scrcpy": "node --experimental-strip-types scripts/scrcpy.mjs",
     "test:screencast:soak": "npm run build && node tests/screencastSoak.mjs",
     "test:screencast": "npm run build && node --test tests/screencastRegressions.mjs && node tests/screencast.mjs"
