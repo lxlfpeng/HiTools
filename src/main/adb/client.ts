@@ -1,31 +1,13 @@
 import { execFile, spawn } from 'node:child_process'
 import { pipeline } from 'node:stream/promises'
-import { createReadStream, createWriteStream, existsSync } from 'node:fs'
+import { createReadStream, createWriteStream } from 'node:fs'
 import { lstat } from 'node:fs/promises'
 import type { BigIntStats } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, posix } from 'node:path'
+import { posix } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { readPerformance } from './performance.ts'
 import { apkPaths, devices, displayGeometry, packageId, quote, remotePath } from './protocol.ts'
 import type { Package, StreamKind } from '../../shared/adb'
-
-export function defaultAdb() {
-  const home = homedir()
-  const exe = process.platform === 'win32' ? 'adb.exe' : 'adb'
-  const sdk = [
-    process.env.ANDROID_HOME,
-    process.env.ANDROID_SDK_ROOT,
-    join(home, 'Library/Android/sdk'),
-    join(home, 'Android/Sdk'),
-    join(home, 'AppData/Local/Android/Sdk')
-  ]
-  const paths = [
-    ...sdk.filter(Boolean).map((s) => join(s!, 'platform-tools', exe)),
-    ...['/opt/homebrew/bin', '/usr/local/bin'].map((p) => join(p, exe))
-  ]
-  return paths.find(existsSync) || exe
-}
 
 // Never invoke a host shell. Only fixed commands and quoted arguments cross into Android's shell.
 export function run(path: string, args: string[], timeout = 15000, input?: string, signal?: AbortSignal) {

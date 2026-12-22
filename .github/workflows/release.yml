@@ -71,11 +71,26 @@ jobs:
           npm run dist -- ${{ matrix.args }} --publish never
           mkdir installers
           mv release/*.${{ matrix.ext }} "installers/HiTools-v$VERSION-${{ matrix.platform }}.${{ matrix.ext }}"
+      - name: Verify bundled ADB
+        run: |
+          case "$RUNNER_OS" in
+            macOS) adb=(release/mac*/"HiTools Electron.app/Contents/Resources/adb/darwin/adb") ;;
+            Windows) adb=(release/win*unpacked/resources/adb/win32/adb.exe) ;;
+            Linux) adb=(release/linux*unpacked/resources/adb/linux/adb) ;;
+          esac
+          dir=$(dirname "${adb[0]}")
+          test -s "$dir/NOTICE.txt"
+          test -s "$dir/source.properties"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            for dll in AdbWinApi.dll AdbWinUsbApi.dll libwinpthread-1.dll; do test -s "$dir/$dll"; done
+          fi
+          "${adb[0]}" version | grep -F 'Version 37.0.1-'
       - name: Verify macOS executable architecture and signature
         if: runner.os == 'macOS'
         run: |
           app=(release/mac*/"HiTools Electron.app")
           lipo "${app[0]}/Contents/MacOS/HiTools Electron" -verify_arch ${{ matrix.arch }}
+          lipo "${app[0]}/Contents/Resources/adb/darwin/adb" -verify_arch ${{ matrix.arch }}
           codesign --verify --deep --strict "${app[0]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

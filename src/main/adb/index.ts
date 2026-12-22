@@ -1,6 +1,15 @@
 import { app, clipboard, ClipboardItem, dialog, ipcMain, type BrowserWindow } from 'electron'
-import { basename, join, posix } from 'node:path'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { join, posix } from 'node:path'
+import { checkServer } from './server'
+import {
+  adbName,
+  detectAdb,
+  executableStamp,
+  readSource,
+  saveSource,
+  sourceOptions,
+  validAdbPath
+} from './source'
 import {
   cleanFiles,
   clearTransfers,
@@ -43,9 +52,10 @@ import {
   remotePath,
   topCommand
 } from './protocol'
-import { client, defaultAdb, deviceAt, isPng, run } from './client'
+import { client, deviceAt, isPng, run } from './client'
 import type {
   AdbAction,
+  AdbProgram,
   InstalledApp,
   AdbResults,
   Device,
@@ -64,12 +74,41 @@ function assertPackage(name: string) {
 }
 
 export function installAdb(getWindow: () => BrowserWindow | null) {
-  const config = join(app.getPath('userData'), 'adb-path.txt')
-  let path = defaultAdb()
-  try {
-    const saved = readFileSync(config, 'utf8').trim()
-    if (/^adb(\.exe)?$/i.test(basename(saved))) path = saved
-  } catch {}
+  const profile = app.getPath('userData')
+  const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'build')
+  const bundled = join(resources, 'adb', process.platform, adbName)
+  let options = readSource(profile)
+  let picked = ''
+  let path = ''
+  let protocol = 0
+  let stamp = ''
+  let detecting: Promise<void> | undefined
+
+  function activate(next: AdbProgram) {
+    const nextStamp = executableStamp(next.path)
+    if (path && (path !== next.path || stamp !== nextStamp)) reset()
+    path = next.path
+    protocol = next.protocol
+    stamp = nextStamp
+  }
+
+  // Re-check a replaced or missing executable before the next scan. Do not
+  // replay a device operation, or switch sources on a transport error.
+  async function ensureProgram() {
+    if (stamp && stamp === executableStamp(path)) return
+    if (!detecting) {
+      const original = options
+      detecting = detectAdb(original, bundled)
+        .then((found) => {
+          if (options !== original) throw Error('ADB 已切换，请重试')
+          activate(found)
+        })
+        .finally(() => {
+          detecting = undefined
+        })
+    }
+    await detecting
+  }
   let manager: BrowserWindow | null = null
   let scanGeneration = 0
   let serverGeneration = 0
@@ -307,6 +346,38 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
   ): Promise<AdbResults[AdbAction]> {
     if (typeof arg !== 'string' || typeof value !== 'string' || typeof serial !== 'string')
       throw Error('参数无效')
+    if (action === 'adbSource') return options
+    if (action === 'browseAdb') {
+      const choice = await dialog.showOpenDialog(win, {
+        title: '选择 Android SDK 的 adb 程序',
+        properties: ['openFile']
+      })
+      if (choice.canceled) return ''
+      const next = choice.filePaths[0]
+      if (!validAdbPath(next)) throw Error('请选择 adb 或 adb.exe')
+      picked = next
+      return picked
+    }
+    if (action === 'detectAdb' || action === 'testAdb' || action === 'saveAdb') {
+      // Never run a renderer-supplied executable without a native file selection.
+      if (value !== options.custom && value !== picked) throw Error('请通过浏览选择 ADB 程序')
+      const draft = sourceOptions(arg, value)
+      const next = await detectAdb(draft, bundled)
+      if (action === 'detectAdb') return next
+      await checkServer(next.protocol)
+      if (action === 'testAdb') {
+        const list = devices((await run(next.path, ['devices', '-l'])).toString())
+        return { ...next, count: list.length, online: list.filter((d) => d.state === 'device').length }
+      }
+      const changed = path !== next.path || stamp !== executableStamp(next.path)
+      if (changed && recordingInProgress()) throw Error('请先停止录屏，再切换 ADB')
+      saveSource(profile, draft)
+      activate(next)
+      options = draft
+      picked = ''
+      return { changed }
+    }
+    if (['openAdbCli', 'restartAdb', 'connect'].includes(action)) await ensureProgram()
     if (action === 'openAdbCli') return openAdbCli(path)
     if (action === 'restartAdb') {
       const current = path
@@ -343,51 +414,38 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       getWindow()?.webContents.send('adb:manager', { kind: 'refresh' })
       return
     }
-    if (action === 'choose') {
-      let next = defaultAdb()
-      if (arg !== 'auto') {
-        const choice = await dialog.showOpenDialog(win, {
-          title: '选择 Android SDK 的 adb 程序',
-          properties: ['openFile']
-        })
-        if (choice.canceled) return false
-        next = choice.filePaths[0]
-        if (!/^adb(\.exe)?$/i.test(basename(next))) throw Error('请选择 adb 或 adb.exe')
-      }
-      const version = await run(next, ['version'])
-      if (!version.toString().includes('Android Debug Bridge')) throw Error('ADB 版本检测失败')
-      writeFileSync(config, arg === 'auto' ? '' : next, { mode: 0o600 })
-      reset()
-      path = next
-      return true
-    }
     if (action === 'devices') {
-      const generation = ++scanGeneration
-      const current = path
-      const list = devices(
-        (
-          await run(current, ['devices', '-l']).catch((error) => {
-            if (generation === scanGeneration) {
-              updateDevices([])
-              manager?.webContents.send('adb:device-list', { devices: [], error: String(error) })
-            }
-            throw error
-          })
-        ).toString()
-      )
-      if (current !== path) throw Error('ADB 已切换')
-      if (generation !== scanGeneration) throw Error('设备列表请求已过期')
-      updateDevices(list)
-      manager?.webContents.send('adb:device-list', { devices: list })
-      return { path, devices: list }
+      let generation = scanGeneration
+      try {
+        await ensureProgram()
+        generation = ++scanGeneration
+        const current = path
+        await checkServer(protocol)
+        if (generation !== scanGeneration) throw Error('设备列表请求已过期')
+        const list = devices((await run(current, ['devices', '-l'])).toString())
+        if (current !== path) throw Error('ADB 已切换')
+        if (generation !== scanGeneration) throw Error('设备列表请求已过期')
+        updateDevices(list)
+        manager?.webContents.send('adb:device-list', { devices: list })
+        return { path, devices: list }
+      } catch (error) {
+        if (generation === scanGeneration) {
+          updateDevices([])
+          manager?.webContents.send('adb:device-list', { devices: [], error: String(error) })
+        }
+        throw error
+      }
     }
     if (action === 'connect') {
       const addr = arg.match(/^([a-zA-Z0-9][\w.-]*|\[[\da-fA-F:]+\]):(\d+)$/)
       if (!addr) throw Error('请输入 IP 地址和端口，例如 192.168.1.10:5555')
       tcp(addr[2])
       if (value && !/^\d{6}$/.test(value)) throw Error('请输入六位配对码')
+      const current = path
+      await checkServer(protocol)
+      if (current !== path) throw Error('ADB 已切换，请重试')
       const reply = (
-        await run(path, [value ? 'pair' : 'connect', arg], 30000, value ? value + '\n' : undefined)
+        await run(current, [value ? 'pair' : 'connect', arg], 30000, value ? value + '\n' : undefined)
       )
         .toString()
         .trim()
@@ -953,7 +1011,10 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       const cli = () => cliStream(adb.stream(kind, since), output, kind)
       const { ADB_SERVER_SOCKET, ANDROID_ADB_SERVER_ADDRESS, ANDROID_ADB_SERVER_PORT } = process.env
       const local =
-        path === defaultAdb() && !ADB_SERVER_SOCKET && !ANDROID_ADB_SERVER_ADDRESS && !ANDROID_ADB_SERVER_PORT
+        options.mode !== 'custom' &&
+        !ADB_SERVER_SOCKET &&
+        !ANDROID_ADB_SERVER_ADDRESS &&
+        !ANDROID_ADB_SERVER_PORT
       const guarded = (open: () => Stream) =>
         verifiedStream(adb.verifyTarget, open, (error) => output(String(error), true))
       const stream: Stream = guarded(() =>

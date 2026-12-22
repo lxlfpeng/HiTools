@@ -7,7 +7,7 @@
   line-height: 1.4;
   container-type: inline-size;
   select,
-  input:not([type='checkbox']):not(.rename-field) {
+  input:not([type='checkbox']):not([type='radio']):not(.rename-field) {
     min-width: 0;
     height: 27px;
     font: inherit;
@@ -295,5 +295,80 @@
   .adb-overview {
     padding: 10px 13px;
     column-gap: 18px;
+  }
+}
+
+.adb-source {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  > strong {
+    font-size: 14px;
+  }
+  label,
+  .source-path,
+  .source-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  label {
+    cursor: pointer;
+    width: fit-content;
+    min-height: 20px;
+  }
+  input[type='radio'] {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--native-selection);
+  }
+  .source-path input {
+    flex: 1;
+  }
+  input:disabled {
+    opacity: 0.6;
+  }
+  .source-hint,
+  .source-details span {
+    color: color-mix(in srgb, var(--text) 72%, var(--accent-link));
+    overflow-wrap: anywhere;
+  }
+  .source-details {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    margin: 5px 0;
+    padding: 13px 15px;
+    background: color-mix(in srgb, var(--pressed) 52%, var(--bg));
+    border-radius: 7px;
+    user-select: text;
+    strong {
+      overflow-wrap: anywhere;
+    }
+    input {
+      width: 100%;
+      user-select: text;
+    }
+  }
+  button {
+    height: 28px;
+    padding: 0 12px;
+    background: var(--btn);
+    border: 1px solid var(--btn-line);
+    border-radius: 5px;
+    &:enabled:hover {
+      background: var(--btn-hover);
+    }
+    &.source-save {
+      padding: 0 20px;
+      color: white;
+      font-weight: 600;
+      background: #3566dc;
+      border-color: transparent;
+      &:enabled:hover {
+        background: #2856c9;
+      }
+    }
   }
 }

@@ -110,6 +110,13 @@ export interface QuickFeatures {
   partial: boolean
 }
 export type QuickResult = QuickFeatures | { id: string; error: string }
+export type AdbSource = { mode: 'auto' | 'bundled' | 'custom'; custom: string }
+export type AdbProgram = {
+  source: 'local' | 'bundled' | 'custom'
+  path: string
+  version: string
+  protocol: number
+}
 export interface AdbResults {
   devices: { path: string; devices: Device[] }
   openManager: void
@@ -119,7 +126,11 @@ export interface AdbResults {
   selectDevice: void
   deviceInfo: DeviceInfo
   wirelessMode: string
-  choose: boolean
+  adbSource: AdbSource
+  browseAdb: string
+  detectAdb: AdbProgram
+  testAdb: AdbProgram & { count: number; online: number }
+  saveAdb: { changed: boolean }
   connect: string
   disconnect: string
   openAdbCli: string
