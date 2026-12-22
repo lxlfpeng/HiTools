@@ -18,7 +18,9 @@ export interface JsonFile {
   name: string
 }
 export interface Desktop {
+  onApkChecks: (fn: (status: import('./apk').CheckStatus) => void) => () => void
   manageApkRules: (cmd: import('./apk').RuleCommand) => Promise<import('./apk').RuleResponse>
+  openApkProject: (url: string) => Promise<void>
   apkRules: () => Promise<import('./apk').RuleSnapshot>
   adb: import('./adb').AdbBridge
   chooseJson: () => Promise<JsonFile | undefined>

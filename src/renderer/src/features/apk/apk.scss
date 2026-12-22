@@ -471,6 +471,9 @@
   }
 }
 .apk-manage {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   position: absolute;
   top: 16px;
   right: 20px;
@@ -566,5 +569,50 @@
     .apk-head .apk-button {
       padding: 6px 9px;
     }
+  }
+}
+.apk-page .apk-shortcuts button {
+  min-width: 0;
+  text-align: left;
+  justify-content: space-between;
+  div {
+    min-width: 0;
+  }
+  svg {
+    flex: none;
+  }
+  p {
+    margin: 5px 0 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 12px;
+  }
+}
+.apk-page .apk-hit section {
+  overflow-wrap: anywhere;
+  margin-top: 9px;
+}
+.apk-formats {
+  display: grid;
+  gap: 10px;
+  p {
+    font-size: 13px;
+    color: var(--hint);
+    line-height: 1.6;
+  }
+  .apk-button {
+    display: flex;
+    align-items: center;
+    padding: 13px 15px;
+    font-size: 14px;
+  }
+  small {
+    margin-left: auto;
+    color: var(--hint);
+    font-size: 12px;
+  }
+  [role='alert'] {
+    color: var(--error);
   }
 }

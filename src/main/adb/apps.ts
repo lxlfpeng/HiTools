@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
-import type { Package } from '../../shared/adb'
+import type { Package, QuickResult } from '../../shared/adb'
 import type { client } from './client'
 import { freezeHeader, frozenPackages, packageId, packageReader, packageStorage } from './protocol'
 
@@ -135,13 +135,80 @@ export function packageService(adb: Adb, dex: string) {
       }))
     }
   }
-  function read(...args: Parameters<typeof query>) {
-    const result = queue.then(() => query(...args))
+  async function quick(user: string, ids: string[], revisions: ReadonlyMap<string, string | undefined>) {
+    if (closed) throw Error('应用读取已取消')
+    const output: QuickResult[] = []
+    try {
+      const { proc, lines } = await connect()
+      const timer = setTimeout(() => proc.kill(), 30000)
+      try {
+        proc.stdin.write(user + ' @features\n' + ids.join('\n') + '\n\n')
+        while (true) {
+          const { done, value } = await lines.next()
+          if (done || value.startsWith('ERROR ')) throw Error('快速扫描服务中断')
+          if (value === 'END ' + user && output.length === ids.length) return output
+          if (value.startsWith('END ')) throw Error('快速扫描数据不完整')
+          if (!value.startsWith('FAST ')) continue
+          const row = JSON.parse(value.slice(5))
+          const id = ids[output.length]
+          if (!id || row.id !== id) throw Error('快速扫描返回了不同的包名')
+          // Inventory may have fallen back to pm list packages. In that case
+          // accept fresh, versioned service data, but the renderer won't cache it.
+          const expected = revisions.get(id)
+          if (
+            row.error ||
+            typeof row.key !== 'string' ||
+            !row.key ||
+            (expected !== undefined && row.key !== expected)
+          ) {
+            const error =
+              row.error === 'manifest'
+                ? '清单缺失或超过 2 MiB，请使用完整扫描'
+                : row.error === 'read'
+                  ? '无法读取主包，请使用完整扫描'
+                  : '应用已变化，请刷新后重新扫描'
+            output.push({ id, error })
+            continue
+          }
+          const { manifest, libraries } = row
+          if (
+            typeof manifest !== 'string' ||
+            !manifest.length ||
+            manifest.length > 2800000 ||
+            !Array.isArray(libraries) ||
+            libraries.length > 2048 ||
+            !libraries.every(
+              (p) => typeof p === 'string' && p.length <= 512 && /^lib\/[^/]+\/.+\.so$/.test(p)
+            )
+          ) {
+            // The ID and position are valid. Keep consuming the other replies
+            // and the terminating END so the service remains synchronized.
+            output.push({ id, error: '快速扫描数据异常，请对该应用使用完整扫描' })
+            continue
+          }
+          output.push({ id, manifest, libraries, partial: row.partial === true })
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+    } catch {
+      session?.proc.stdin.end()
+      session = undefined
+      throw Error('设备无法提供快速扫描数据，请检查连接或切换到完整扫描')
+    }
+  }
+
+  function enqueue<T>(task: () => Promise<T>) {
+    const result = queue.then(task)
     queue = result.then(
       () => {},
       () => {}
     )
     return result
   }
-  return { read, close }
+  return {
+    read: (...args: Parameters<typeof query>) => enqueue(() => query(...args)),
+    features: (...args: Parameters<typeof quick>) => enqueue(() => quick(...args)),
+    close
+  }
 }

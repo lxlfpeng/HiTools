@@ -175,3 +175,24 @@
     color: var(--error);
   }
 }
+.rule-status label {
+  white-space: nowrap;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.rule-status select {
+  font: inherit;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--box-line);
+  padding: 3px 6px;
+  border-radius: 5px;
+}
+.rule-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+}

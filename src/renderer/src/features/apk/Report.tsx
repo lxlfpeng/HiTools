@@ -138,7 +138,7 @@ function Results<T>({ data, search, render, filter, all, hint, empty }: ListProp
 }
 
 function FeatureTab({ report: r, pack }: { report: Analysis; pack: boolean }) {
-  const { dexCount, antiHits, packHits, partial } = r.inspection
+  const { dexCount, antiHits, partial } = r.inspection
   const version = r.rules.versions[pack ? 'pack' : 'anti']
   const categories = Object.entries(antiTypes)
   return (
@@ -147,14 +147,14 @@ function FeatureTab({ report: r, pack }: { report: Analysis; pack: boolean }) {
         <div>
           <strong>
             {pack
-              ? '命中 ' + new Set(packHits.map((h) => h.label)).size + ' 组打包与加固特征'
+              ? '命中 ' + r.packGroups.length + ' 组打包与加固特征'
               : '扫描 ' + dexCount + ' 个 DEX · 命中 ' + antiHits.length + ' 条特征'}
           </strong>
           <small title={version.revision}>ApkCheckPack · {version.revision.slice(0, 7)}</small>
         </div>
         <p>
           {pack
-            ? '依据路径、文件名和 DEX 字符串匹配。打包格式、通用库名或单条命中不能确认应用已加固。'
+            ? '同一方案有多份独立证据时标为较高。单一线索为疑似，打包格式单独列出。均为静态推断。'
             : '静态匹配 DEX 中的字符串。命中不代表应用实际执行了检测，也不反映设备状态。'}
         </p>
       </div>
@@ -163,20 +163,37 @@ function FeatureTab({ report: r, pack }: { report: Analysis; pack: boolean }) {
       )}
       {pack ? (
         <Results
-          data={packHits}
+          data={r.packGroups}
           hint="搜索厂商、路径或匹配特征"
           empty="未发现已知加固或打包特征"
-          all="全部匹配方式"
-          filter={(h) => packTypes[h.kind]}
-          search={(h) => [h.label, h.path, h.pattern].join(' ')}
-          render={(h) => (
+          all="全部可信度"
+          filter={(g) => g.confidence}
+          search={(g) =>
+            [
+              g.label,
+              g.source,
+              g.confidence,
+              ...g.evidence.flatMap((e) => [...e.paths, ...e.patterns, ...e.kinds.map((k) => packTypes[k])])
+            ].join(' ')
+          }
+          render={(g) => (
             <div className="apk-hit">
               <div>
-                <strong>{h.label}</strong>
-                <span>{packTypes[h.kind]}</span>
+                <strong>{g.label}</strong>
+                <span>
+                  {g.confidence} · {g.evidence.length} 份证据
+                </span>
               </div>
-              <code>{h.path}</code>
-              {h.pattern !== h.path && <small>匹配特征　{h.pattern}</small>}
+              {g.evidence.map((e, i) => (
+                <section key={i}>
+                  <small>
+                    {g.source}　{e.kinds.map((k) => packTypes[k]).join(' / ')}　{e.patterns.join(' · ')}
+                  </small>
+                  {e.paths.map((path) => (
+                    <code key={path}>{path}</code>
+                  ))}
+                </section>
+              ))}
             </div>
           )}
         />
@@ -203,7 +220,9 @@ function FeatureTab({ report: r, pack }: { report: Analysis; pack: boolean }) {
                   <span>{antiTypes[h.category]}</span>
                 </div>
                 <code>{h.pattern}</code>
-                <small>{h.path}</small>
+                <small>
+                  {h.source}　{h.path}
+                </small>
               </div>
             )}
           />
@@ -222,7 +241,7 @@ function ListTab({ tab, report: r }: { tab: number; report: Analysis }) {
         empty="未命中当前规则库中的 SDK 特征"
         all="全部来源"
         filter={(s) => s.source}
-        search={(s) => [s.name, s.team, s.description, ...s.evidence].join(' ')}
+        search={(s) => [s.name, ...s.aliases, s.category, s.team, s.description, ...s.evidence].join(' ')}
         render={(s) => (
           <details>
             <summary>
@@ -236,6 +255,10 @@ function ListTab({ tab, report: r }: { tab: number; report: Analysis }) {
               <b>{s.evidence.length} 处命中</b>
             </summary>
             <div className="apk-details">
+              <p>
+                {s.category}
+                {s.aliases.length > 0 ? ' · 别名 ' + s.aliases.join('、') : ''}
+              </p>
               {s.description && <p>{s.description}</p>}
               {s.evidence.map((e, i) => (
                 <code key={i}>{e}</code>
@@ -401,14 +424,30 @@ export function Report({ report: r, file }: { report: Analysis; file: File }) {
           </div>
           <div className="apk-shortcuts">
             <button onClick={() => setTab(6)}>
-              加固与打包特征　<strong>{new Set(r.inspection.packHits.map((h) => h.label)).size} 组</strong>
+              <div>
+                <strong>加固与打包特征 · {r.packGroups.length} 组</strong>
+                <p>
+                  {r.packGroups
+                    .slice(0, 3)
+                    .map((g) => g.label + '（' + g.confidence + '）')
+                    .join('、') || '未发现已知特征'}
+                  {r.packGroups.length > 3 ? '…' : ''}
+                </p>
+              </div>
               <ChevronRight size={14} />
             </button>
             <button onClick={() => setTab(7)}>
-              安全检测特征　<strong>{r.inspection.antiHits.length} 条</strong>
+              <div>
+                <strong>安全检测特征 · {r.inspection.antiHits.length} 条</strong>
+                <p>
+                  {[...new Set(r.inspection.antiHits.map((h) => antiTypes[h.category]))].join('、') ||
+                    (r.inspection.dexCount ? '未发现已知特征' : '没有可扫描的 DEX')}
+                </p>
+              </div>
               <ChevronRight size={14} />
             </button>
           </div>
+          {r.inspection.partial && <p className="apk-warning">扫描不完整，部分证据可能缺失。</p>}
           <div className="apk-columns">
             <Fields
               title="应用信息"
@@ -425,6 +464,8 @@ export function Report({ report: r, file }: { report: Analysis; file: File }) {
             <Fields
               title="平台与构建"
               rows={{
+                开发框架: r.frameworks.join(' / ') || '未检出',
+                'DEX 文件': String(r.inspection.dexCount),
                 '最低 SDK': r.minSdk,
                 '目标 SDK': r.targetSdk,
                 '编译 SDK': r.compileSdk,

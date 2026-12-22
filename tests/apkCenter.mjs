@@ -24,6 +24,11 @@ try {
   const section = (name) => d.locator('.rule-nav button').filter({ hasText: name }).click()
   await d.getByText('LibChecker', { exact: true }).waitFor()
   await page.screenshot({ path: 'release/apk-center.png', scale: 'css' })
+  const auto = d.getByLabel('自动检查更新')
+  assert.equal(await auto.inputValue(), 'off')
+  await auto.selectOption('startup')
+  await d.getByText('已保存检查频率').waitFor()
+  assert.equal(JSON.parse(await readFile(join(profile, 'apk-rules/checks.json'), 'utf8')).interval, 'startup')
   const search = d.getByRole('searchbox')
   await search.fill('libmarsxlog.so')
   await d.getByText('Mars', { exact: true }).waitFor()
@@ -49,7 +54,11 @@ try {
   if (process.env.HITOOLS_APK_ONLINE) {
     await button('导入').click()
     await d.getByText('导入成功').waitFor()
-    await button('检查更新').click()
+    await auto.selectOption('daily')
+    await d.getByTitle('有新版本').first().waitFor({ timeout: 30000 })
+    const state = JSON.parse(await readFile(join(profile, 'apk-rules/pack-state.json'), 'utf8'))
+    assert.equal(state.current.version, data.version - 86400)
+    console.log('Scheduled check offered an upgrade without installing it')
     await d.getByRole('button', { name: /^更新至/ }).click({ timeout: 25000 })
     await d.getByText('已更新到最新版本').waitFor({ timeout: 45000 })
     const saved = JSON.parse(await readFile(join(profile, 'apk-rules/pack-state.json'), 'utf8'))
@@ -77,11 +86,57 @@ try {
   await d.getByText('暂无规则').waitFor()
   await button('导入').click()
   await d.getByText('本地库', { exact: true }).waitFor()
+  for (const [type, pattern, label] of [
+    ['10', 'assets/demo', '自定义加固'],
+    ['22', 'ExampleMarker', '调试特征']
+  ]) {
+    await button('新增规则').click()
+    await d.getByLabel('规则类型', { exact: true }).selectOption(type)
+    await d.getByLabel('匹配特征').fill(pattern)
+    await d.getByLabel('规则名称').fill(label)
+    await button('保存').click()
+    await d.getByText(label, { exact: true }).waitFor()
+  }
   await button('关闭').click()
   assert.equal(
     JSON.parse(await readFile(join(profile, 'apk-rules/custom.json'), 'utf8')).rules[0].label,
     '本地库'
   )
+  // A damaged custom file must never replace the user's backup with an empty export.
+  const localPath = join(profile, 'apk-rules/custom.json')
+  const validCustom = await readFile(localPath, 'utf8')
+  const backup = await readFile(path, 'utf8')
+  await writeFile(localPath, '{')
+  const invalidExport = await page.evaluate(() =>
+    window.desktop.manageApkRules({ op: 'export', kind: 'custom' })
+  )
+  assert.equal(await readFile(path, 'utf8'), backup)
+  assert.match(invalidExport.error, /自定义规则/)
+  await writeFile(localPath, validCustom)
+  if (process.env.HITOOLS_APK_SAMPLE) {
+    await page.locator('.apk-page input[type=file]').setInputFiles(process.env.HITOOLS_APK_SAMPLE)
+    const exportBtn = page.getByRole('button', { name: '导出报告', exact: true })
+    await exportBtn.waitFor({ timeout: 12000 })
+    await page.screenshot({ path: 'release/apk-third.png', scale: 'css' })
+    for (const ext of ['html', 'md', 'json']) {
+      await app.evaluate(
+        ({ dialog }, file) => {
+          dialog.showSaveDialog = async () => ({ canceled: false, filePath: file })
+        },
+        path + '.' + ext
+      )
+      await exportBtn.click()
+      await page
+        .getByRole('dialog')
+        .getByRole('button', { name: new RegExp(ext === 'md' ? 'Markdown' : ext.toUpperCase()) })
+        .click()
+      await page.getByRole('dialog').waitFor({ state: 'hidden' })
+      const saved = await readFile(path + '.' + ext, 'utf8')
+      if (ext === 'json') assert.ok(JSON.parse(saved).packageName)
+      else assert.match(saved, /APK 分析报告/)
+    }
+    console.log('Report exports passed')
+  }
   if (process.env.HITOOLS_APK_ONLINE) {
     for (const kind of ['sdk', 'pack', 'anti']) {
       const res = await page.evaluate((kind) => window.desktop.manageApkRules({ op: 'check', kind }), kind)

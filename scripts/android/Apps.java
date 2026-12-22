@@ -23,13 +23,18 @@ import java.io.DataInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -47,7 +52,7 @@ public final class Apps {
             for (String header; (header = input.readLine()) != null;) {
                 String[] request = header.split(" ", 2);
                 int user = Integer.parseInt(request[0]);
-                Set<String> known = new HashSet<>();
+                Set<String> known = new LinkedHashSet<>();
                 for (String key; (key = input.readLine()) != null && !key.isEmpty();) known.add(key);
                 try {
                     inventory(system, user, request[1], known);
@@ -69,14 +74,27 @@ public final class Apps {
                 String.class, int.class, UserHandle.class).invoke(system, "com.android.shell", 0, handle);
         prepareProcessName(context);
         PackageManager pm = context.getPackageManager();
+        if (filter.equals("@features")) {
+            if (known.size() > 8) throw new IllegalArgumentException();
+            for (String id : known) {
+                JSONObject row = new JSONObject().put("id", id);
+                try {
+                    collectFeatures(pm, id, row, resourceKey(context));
+                } catch (Exception error) {
+                    row = new JSONObject().put("id", id).put("error", error instanceof
+                            PackageManager.NameNotFoundException ? "missing" : "read");
+                }
+                System.out.println("FAST " + row);
+            }
+            return;
+        }
         int flags = Build.VERSION.SDK_INT >= 28
                 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
         boolean list = filter.equals("all") || filter.equals("user");
         List<PackageInfo> packages = list
                 ? pm.getInstalledPackages(flags) : Collections.singletonList(pm.getPackageInfo(filter, flags));
         freezeSnapshot(context, user);
-        android.content.res.Configuration config = context.getResources().getConfiguration();
-        String resources = "v2:" + config.getLocales().toLanguageTags() + ":" + config.densityDpi + ":" + config.uiMode;
+        String resources = resourceKey(context);
         Icons icons = new Icons(pm);
         File dir = cacheDirectory(user);
         Set<String> installed = new HashSet<>();
@@ -90,9 +108,7 @@ public final class Apps {
             JSONObject row = new JSONObject();
             row.put("id", pkg.packageName);
             long apkSize = app.sourceDir == null ? 0 : new File(app.sourceDir).length();
-            long version = Build.VERSION.SDK_INT >= 28 ? pkg.getLongVersionCode() : pkg.versionCode;
-            String key = pkg.packageName + ":" + version + ":" + pkg.firstInstallTime + ":" + pkg.lastUpdateTime
-                    + ":" + apkSize + ":" + app.enabled + ":" + resources;
+            String key = revision(pkg, apkSize, resources);
             row.put("key", key);
             boolean hit = known.contains(key);
             if (!hit) {
@@ -121,6 +137,86 @@ public final class Apps {
             if (files != null) for (File file : files) {
                 if (file.getName().endsWith(".json") && !installed.contains(file.getName())) file.delete();
             }
+        }
+    }
+
+    private static String resourceKey(Context context) {
+        android.content.res.Configuration config = context.getResources().getConfiguration();
+        return "v2:" + config.getLocales().toLanguageTags() + ":" + config.densityDpi + ":" + config.uiMode;
+    }
+
+    // Bound the key sent to the host even for apps with many configuration APKs.
+    private static String splitRevision(String[] paths) throws Exception {
+        if (paths == null || paths.length == 0) return "";
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        String[] sorted = paths.clone();
+        java.util.Arrays.sort(sorted);
+        for (String path : sorted) {
+            File file = new File(path);
+            digest.update(path.getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update((file.length() + ":" + file.lastModified() + ";").getBytes(StandardCharsets.UTF_8));
+        }
+        return ":" + new java.math.BigInteger(1, digest.digest()).toString(16);
+    }
+
+    private static String revision(PackageInfo pkg, long apkSize, String resources) throws Exception {
+        long version = Build.VERSION.SDK_INT >= 28 ? pkg.getLongVersionCode() : pkg.versionCode;
+        return pkg.packageName + ":" + version + ":" + pkg.firstInstallTime + ":" + pkg.lastUpdateTime
+                + ":" + apkSize + ":" + pkg.applicationInfo.enabled + ":" + resources
+                + splitRevision(pkg.applicationInfo.splitSourceDirs);
+    }
+
+    // Only read the base binary manifest and the ZIP directory of each installed
+    // APK. Never load code or unpack native libraries from the target package.
+    private static void collectFeatures(PackageManager pm, String id, JSONObject row, String resources)
+            throws Exception {
+        int flags = PackageManager.MATCH_DISABLED_COMPONENTS;
+        PackageInfo pkg = pm.getPackageInfo(id, flags);
+        ApplicationInfo app = pkg.applicationInfo;
+        String key = revision(pkg, new File(app.sourceDir).length(), resources);
+        Set<String> libraries = new LinkedHashSet<>();
+        boolean partial = false;
+        try (ZipFile zip = new ZipFile(app.sourceDir)) {
+            ZipEntry manifest = zip.getEntry("AndroidManifest.xml");
+            if (manifest == null || manifest.getSize() <= 0 || manifest.getSize() > 2 * 1024 * 1024) {
+                row.put("error", "manifest");
+                return;
+            }
+            byte[] xml = new byte[(int) manifest.getSize()];
+            try (DataInputStream input = new DataInputStream(zip.getInputStream(manifest))) {
+                input.readFully(xml);
+                if (input.read() != -1) throw new IOException();
+            }
+            row.put("manifest", Base64.encodeToString(xml, Base64.NO_WRAP));
+            collectLibraries(zip, libraries);
+        }
+        if (app.splitSourceDirs != null) {
+            for (String path : app.splitSourceDirs) {
+                try (ZipFile zip = new ZipFile(path)) {
+                    collectLibraries(zip, libraries);
+                } catch (IOException unavailable) {
+                    partial = true;
+                }
+            }
+        }
+        PackageInfo live = pm.getPackageInfo(id, flags);
+        if (!key.equals(revision(live, new File(live.applicationInfo.sourceDir).length(), resources))) {
+            row.put("error", "changed");
+            return;
+        }
+        row.put("key", key);
+        row.put("partial", partial);
+        row.put("libraries", new JSONArray(libraries));
+    }
+
+    private static void collectLibraries(ZipFile zip, Set<String> libraries) throws IOException {
+        Enumeration<? extends ZipEntry> entries = zip.entries();
+        while (entries.hasMoreElements()) {
+            String path = entries.nextElement().getName();
+            if (!path.startsWith("lib/") || !path.endsWith(".so") || path.indexOf('/', 4) < 0) continue;
+            if (path.length() > 512 || libraries.size() >= 2048) throw new IOException();
+            libraries.add(path);
         }
     }
 

@@ -1,8 +1,16 @@
+import { readInstalled } from './readInstalled'
+import { useApp } from '../../store'
+import type { InstalledApp } from '../../../../shared/adb'
 import { useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
+  ArrowLeft,
   Boxes,
   Database,
+  Download,
+  FileText,
+  FileJson,
+  Globe,
   FileSearch,
   FolderOpen,
   HardDrive,
@@ -16,7 +24,70 @@ import { useCommand } from '../shared'
 import type { Analysis } from './analyze'
 import { Report, sizeText } from './Report'
 import { Rules } from './Rules'
+import { FlatDialog } from '../../components/FlatDialog'
+import { renderReport, type Format } from './export'
 import './apk.scss'
+
+function ExportReport({ report, file }: { report: Analysis; file: File }) {
+  const [visible, show] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, fail] = useState(false)
+  async function save(format: Format) {
+    if (busy) return
+    setBusy(true)
+    fail(false)
+    try {
+      const name = (report.packageName || 'apk').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 100)
+      const ok = await window.desktop.saveText(renderReport(format, report, file), name + '-report.' + format)
+      if (ok) show(false)
+    } catch {
+      fail(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <button
+        className="apk-button"
+        onClick={() => {
+          fail(false)
+          show(true)
+        }}
+      >
+        <Download />
+        导出报告
+      </button>
+      {visible && (
+        <FlatDialog
+          title="导出报告"
+          width={420}
+          onCancel={() => {
+            if (!busy) show(false)
+          }}
+        >
+          <div className="apk-formats">
+            <p>导出当前分析的全部结果，包含文件名、签名信息、规则版本和匹配证据。</p>
+            {(
+              [
+                ['html', Globe, 'HTML', '浏览器查看或打印'],
+                ['md', FileText, 'Markdown', '写入项目文档'],
+                ['json', FileJson, 'JSON', '脚本处理与比对']
+              ] as const
+            ).map(([f, Icon, label, hint]) => (
+              <button key={f} className="apk-button" disabled={busy} onClick={() => save(f)}>
+                <Icon />
+                {label}
+                <small>{hint}</small>
+              </button>
+            ))}
+            {error && <p role="alert">报告保存失败，请检查目标目录和可用空间。</p>}
+          </div>
+        </FlatDialog>
+      )}
+    </>
+  )
+}
 
 const accept = '.apk,.apks,.apkm,.xapk'
 const maxSize = 512 * 1024 * 1024
@@ -24,7 +95,21 @@ const maxSize = 512 * 1024 * 1024
 export default function Apk() {
   const input = useRef<HTMLInputElement>(null)
   const current = useRef<{ worker: Worker; timer: number } | null>(null)
+  const pending = useApp((s) => s.pendingApk)
+  const [deviceApp, setDeviceApp] = useState<InstalledApp>()
+  const transfer = useRef<AbortController | undefined>(undefined)
   const [manage, setManage] = useState(false)
+  const [updates, notify] = useState(0)
+  useEffect(() => {
+    const receive = (s: import('../../../../shared/apk').CheckStatus) => notify(Object.keys(s.updates).length)
+    void window.desktop
+      .manageApkRules({ op: 'status' })
+      .then((r) => {
+        if (r.status) receive(r.status)
+      })
+      .catch(() => {})
+    return window.desktop.onApkChecks(receive)
+  }, [])
   const [drag, setDrag] = useState(false)
   const [stage, setStage] = useState('')
   const [error, setError] = useState('')
@@ -35,6 +120,10 @@ export default function Apk() {
     if (command === 'open') pick()
   })
   function stop() {
+    if (transfer.current) {
+      transfer.current.abort()
+      transfer.current = undefined
+    }
     if (current.current) {
       window.clearTimeout(current.current.timer)
       current.current.worker.terminate()
@@ -42,14 +131,39 @@ export default function Apk() {
     }
   }
   useEffect(() => stop, [])
-  function clear() {
+  function clear(keepOrigin = false) {
     stop()
     setStage('')
     setError('')
     setFile(undefined)
     setReport(undefined)
+    if (!keepOrigin) setDeviceApp(undefined)
   }
-  async function open(files: FileList | File[] | null) {
+  useEffect(() => {
+    if (!pending) return
+    useApp.setState({ pendingApk: undefined })
+    void loadDevice(pending)
+  }, [pending])
+  async function loadDevice(source: InstalledApp) {
+    clear()
+    setManage(false)
+    setDeviceApp(source)
+    const request = new AbortController()
+    transfer.current = request
+    setStage('正在核对设备和安装包…')
+    try {
+      const file = await readInstalled(source, request.signal, setStage)
+      if (transfer.current !== request) return
+      transfer.current = undefined
+      await open([file], source)
+    } catch (e) {
+      if (transfer.current !== request) return
+      stop()
+      setStage('')
+      setError(String(e).replace(/^.*?invoking remote method .*?: (?:Error: )?|^Error: /, ''))
+    }
+  }
+  async function open(files: FileList | File[] | null, source?: InstalledApp) {
     if (!files?.length) return
     const f = files[0]
     clear()
@@ -57,6 +171,7 @@ export default function Apk() {
     if (!/\.(apk|apks|apkm|xapk)$/i.test(f.name))
       return setError('不支持该文件格式，请选择 APK、APKS、APKM 或 XAPK。')
     if (!f.size || f.size > maxSize) return setError('请选择非空且不超过 512 MiB 的安装包。')
+    setDeviceApp(source)
     setFile(f)
     setStage('正在加载本地规则…')
     let worker: Worker | undefined
@@ -73,6 +188,8 @@ export default function Apk() {
       worker.onmessage = ({ data }) => {
         if (current.current?.worker !== worker) return
         if (data.stage) setStage(data.stage)
+        else if (source && data.result && data.result.packageName !== source.pkg)
+          finish('安装包与所选应用不符，请刷新应用列表后重试。')
         else finish(data.error || '', data.result)
       }
       worker.onerror = () => finish('分析任务异常终止，请重新选择文件。')
@@ -87,10 +204,22 @@ export default function Apk() {
       setError('无法启动分析，请检查内置规则包是否完整。')
     }
   }
+  const stats = deviceApp?.origin === 'stats'
+  const backLabel = stats ? '返回应用统计' : '返回应用列表'
+  const back = deviceApp && (
+    <button
+      className="icon"
+      title={backLabel}
+      aria-label={backLabel}
+      onClick={() => useApp.getState().go(stats ? 'stats' : 'adb')}
+    >
+      <ArrowLeft size={18} />
+    </button>
+  )
   const rulesButton = (
     <button className="apk-button" onClick={() => setManage(true)}>
       <Database />
-      规则管理
+      规则管理{updates > 0 && <span className="rule-dot" title={updates + ' 个规则库可更新'} />}
     </button>
   )
   return (
@@ -127,6 +256,7 @@ export default function Apk() {
       {report && file ? (
         <>
           <div className="apk-head">
+            {back}
             {report.icon?.dataUri?.startsWith('data:image/') ? (
               <img src={report.icon.dataUri} alt="应用图标" />
             ) : (
@@ -139,11 +269,12 @@ export default function Apk() {
               <span title={report.packageName}>{report.packageName}</span>
             </div>
             {rulesButton}
+            <ExportReport report={report} file={file} />
             <button className="apk-button" onClick={pick}>
               <FolderOpen />
               打开安装包
             </button>
-            <button className="icon" title="清空结果" onClick={clear}>
+            <button className="icon" title="清空结果" onClick={() => clear()}>
               <X />
             </button>
           </div>
@@ -163,7 +294,12 @@ export default function Apk() {
         </>
       ) : (
         <div className="apk-start">
-          {!stage && <div className="apk-manage">{rulesButton}</div>}
+          {!stage && (
+            <div className="apk-manage">
+              {back}
+              {rulesButton}
+            </div>
+          )}
           <div className="apk-drop">
             <div className="apk-emblem">
               {stage ? (
@@ -178,9 +314,9 @@ export default function Apk() {
             <h1>{stage ? '正在分析安装包' : '拖入 Android 安装包'}</h1>
             {stage ? (
               <>
-                <div className="apk-file">{file?.name}</div>
+                <div className="apk-file">{file?.name ?? deviceApp?.pkg}</div>
                 <p role="status">{stage}</p>
-                <button className="apk-button" onClick={clear}>
+                <button className="apk-button" onClick={() => clear(true)}>
                   取消分析
                 </button>
               </>
@@ -221,7 +357,7 @@ export default function Apk() {
         <Rules
           close={(changed) => {
             setManage(false)
-            if (changed && file && report) void open([file])
+            if (changed && file && report) void open([file], deviceApp)
           }}
         />
       )}

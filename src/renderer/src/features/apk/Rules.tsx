@@ -17,8 +17,10 @@ import { FlatDialog } from '../../components/FlatDialog'
 import {
   ruleKinds,
   sourceNames,
-  sdkTypes,
-  ruleTypes,
+  customTypes,
+  intervals,
+  type Interval,
+  type CheckStatus,
   type RuleKind,
   type RuleCenter,
   type RuleCommand,
@@ -32,9 +34,9 @@ const versionName = (kind: RuleKind, v: number) =>
   kind === 'sdk' ? 'v' + v : new Date(v * 1000).toISOString().slice(0, 10)
 type Section = RuleKind | 'custom'
 type Draft = CustomRule & { index: number }
-export function Rules({ close }: { close: (changed: boolean) => void }) {
+export function Rules({ close, nativeName }: { close: (changed: boolean) => void; nativeName?: string }) {
   const [center, setCenter] = useState<RuleCenter>()
-  const [active, select] = useState<Section>('sdk')
+  const [active, select] = useState<Section>(nativeName ? 'custom' : 'sdk')
   const [search, query] = useState('')
   const [filter, setFilter] = useState('')
   const [limit, setLimit] = useState(80)
@@ -44,10 +46,12 @@ export function Rules({ close }: { close: (changed: boolean) => void }) {
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [changed, setChanged] = useState(false)
-  const [available, setAvailable] = useState<RuleVersion>()
+  const [manual, setAvailable] = useState<RuleVersion>()
+  const [status, setStatus] = useState<CheckStatus>()
+  const available = manual ?? (active === 'custom' ? undefined : status?.updates[active])
   const [confirm, setConfirm] = useState<'rollback' | 'reset'>()
   const source = center?.sets.find((s) => s.kind === active)
-  const rows = source?.rows ?? center?.custom.map((r) => ({ ...r, type: sdkTypes[r.type] })) ?? []
+  const rows = source?.rows ?? center?.custom.map((r) => ({ ...r, type: customTypes[r.type] })) ?? []
   const filtered = rows
     .map((row, index) => ({ ...row, index }))
     .filter(
@@ -81,7 +85,19 @@ export function Rules({ close }: { close: (changed: boolean) => void }) {
         setError(res.error)
         return
       }
-      if (res.center) setCenter(res.center)
+      if (res.status) setStatus(res.status)
+      if (res.center) {
+        setCenter(res.center)
+        if (cmd.op === 'list' && nativeName && res.center.customId !== 'invalid') {
+          const entries = res.center.custom
+          const index = entries.findIndex((r) => r.type === 0 && r.name === nativeName)
+          edit(
+            index < 0
+              ? { type: 0, name: nativeName, label: '', index: entries.length }
+              : { ...entries[index], index }
+          )
+        }
+      }
       if (res.changed) {
         setChanged(true)
         clearEdit()
@@ -99,6 +115,7 @@ export function Rules({ close }: { close: (changed: boolean) => void }) {
   }
   useEffect(() => {
     void run({ op: 'list' })
+    return window.desktop.onApkChecks(setStatus)
   }, [])
   function save() {
     if (!center) return
@@ -109,6 +126,7 @@ export function Rules({ close }: { close: (changed: boolean) => void }) {
     void run({ op: 'save', rules, customId: center.customId })
   }
   const disabled = !!busy || !!draft || deleting !== undefined || !!confirm
+  const unavailable = !center || (active === 'custom' && center.customId === 'invalid')
   return (
     <FlatDialog
       title="规则管理"
@@ -132,6 +150,7 @@ export function Rules({ close }: { close: (changed: boolean) => void }) {
               >
                 <Icon size={16} />
                 {sourceNames[kind]}
+                {kind !== 'custom' && status?.updates[kind] && <i className="rule-dot" title="有新版本" />}
                 <small>{n?.toLocaleString()}</small>
               </button>
             )
@@ -173,11 +192,11 @@ export function Rules({ close }: { close: (changed: boolean) => void }) {
             )}
           </div>
           <div className="rule-actions">
-            <button disabled={disabled || !center} onClick={() => run({ op: 'import', kind: active })}>
+            <button disabled={disabled || unavailable} onClick={() => run({ op: 'import', kind: active })}>
               <Download size={14} />
               导入
             </button>
-            <button disabled={disabled || !center} onClick={() => run({ op: 'export', kind: active })}>
+            <button disabled={disabled || unavailable} onClick={() => run({ op: 'export', kind: active })}>
               <Upload size={14} />
               导出
             </button>
@@ -194,7 +213,7 @@ export function Rules({ close }: { close: (changed: boolean) => void }) {
             )}
           </div>
           {active === 'custom' && (
-            <p>按完整库名、组件名或 Action 精确匹配，仅补充官方未识别项。更新不会覆盖自定义规则。</p>
+            <p>SDK 精确补充未识别项。加固按名称分组，安全特征匹配 DEX 字符串。自定义规则独立保存。</p>
           )}
           {draft && (
             <form
@@ -208,26 +227,37 @@ export function Rules({ close }: { close: (changed: boolean) => void }) {
                 value={draft.type}
                 onChange={(e) => edit({ ...draft, type: Number(e.target.value) as Draft['type'] })}
               >
-                {ruleTypes.map((t) => (
+                {Object.entries(customTypes).map(([t, label]) => (
                   <option value={t} key={t}>
-                    {sdkTypes[t]}
+                    {label}
                   </option>
                 ))}
               </select>
               <input
                 required
-                autoFocus
+                autoFocus={!nativeName}
                 maxLength={512}
                 aria-label="匹配特征"
-                placeholder={draft.type === 0 ? '完整库名，如 libexample.so' : '完整名称'}
+                placeholder={
+                  draft.type === 0 || draft.type === 11
+                    ? '完整库名，如 libexample.so'
+                    : draft.type === 10
+                      ? '完整路径，如 assets/demo'
+                      : draft.type === 12
+                        ? '文件路径片段'
+                        : draft.type >= 13
+                          ? 'DEX 字符串'
+                          : '完整名称'
+                }
                 value={draft.name}
                 onChange={(e) => edit({ ...draft, name: e.target.value })}
               />
               <input
                 required
                 maxLength={512}
-                aria-label="SDK 名称"
-                placeholder="SDK 名称"
+                autoFocus={!!nativeName}
+                aria-label={draft.type >= 10 ? '规则名称' : 'SDK 名称'}
+                placeholder={draft.type >= 20 ? '特征说明' : draft.type >= 10 ? '加固方案名称' : 'SDK 名称'}
                 value={draft.label}
                 onChange={(e) => edit({ ...draft, label: e.target.value })}
               />
@@ -328,14 +358,35 @@ export function Rules({ close }: { close: (changed: boolean) => void }) {
         </div>
       </div>
       <div className="rule-status" role="status">
+        <label>
+          自动检查更新{' '}
+          <select
+            aria-label="自动检查更新"
+            value={status?.interval ?? 'off'}
+            disabled={disabled || !status}
+            onChange={(e) => run({ op: 'schedule', interval: e.target.value as Interval })}
+          >
+            {Object.entries(intervals).map(([v, label]) => (
+              <option key={v} value={v}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
         <span className={error || center?.warnings.length ? 'bad' : ''}>
           {busy ||
             error ||
             center?.warnings.join(' ') ||
             notice ||
-            (active === 'pack' ? '左侧按加固方案计数，右侧按匹配特征展示。' : '规则仅在手动检查时联网。')}
+            (status?.failed.length
+              ? '自动检查失败 · ' + status.failed.map((k) => sourceNames[k]).join('、')
+              : status?.interval === 'off'
+                ? '仅手动检查或更新时联网。'
+                : status?.last
+                  ? '最近检查 ' + new Date(status.last).toLocaleString() + ' · 仅提醒'
+                  : '自动检查只获取版本，更新需手动确认。')}
         </span>
-        {changed && <span>关闭后将应用新规则</span>}
+        {changed && <span>{nativeName ? '下次扫描将应用新规则' : '关闭后将应用新规则'}</span>}
       </div>
     </FlatDialog>
   )

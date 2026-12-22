@@ -14,7 +14,10 @@ import { RefreshCw } from 'lucide-react'
 import { FlatDialog } from '../../components/FlatDialog'
 
 export const CurrentRecording = createContext<Recording | undefined>(undefined)
-export const Target = createContext({ serial: '', active: false })
+export const Target = createContext<{ serial: string; active: boolean; sessionId?: number }>({
+  serial: '',
+  active: false
+})
 export const bridge = window.desktop.adb
 export const reason = (err: unknown) =>
   String(err).replace(/^.*?invoking remote method .*?: (?:Error: )?|^Error: /, '')
@@ -24,7 +27,7 @@ export function bytes(n?: number) {
   return (n / 1024 ** i).toFixed(i ? 1 : 0) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][i]
 }
 export function useDevice() {
-  const { serial, active } = useContext(Target)
+  const { serial, active, sessionId } = useContext(Target)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
@@ -56,6 +59,7 @@ export function useDevice() {
   }
   return {
     serial,
+    sessionId,
     active,
     busy,
     run,

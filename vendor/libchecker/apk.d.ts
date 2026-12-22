@@ -55,6 +55,15 @@ export interface ApkInfo {
   permissions: string[]
   archive?: { analyzedEntry: string; apkEntries: string[] }
 }
+export function parseAndroidManifest(bytes: Uint8Array): Pick<ApkInfo, 'components' | 'permissions'> & {
+  packageName: string | null
+  applicationLabel: string | null
+  versionName: string | null
+  versionCode: string | null
+  minSdk: string | null
+  targetSdk: string | null
+  compileSdk: string | null
+}
 export function readAndroidPackageInfo(
   bytes: ArrayBuffer | Uint8Array,
   options: {

@@ -141,7 +141,12 @@ export async function portablePack(bytes: Buffer, release: Release): Promise<Pac
       if (details[key]) rule.detailKey = key = key + '::' + id
       const locales: Catalog['details'][string]['locales'] = Object.create(null)
       for (const { locale, data } of raw.data)
-        locales[locale] = { label: data.label, team: data.dev_team, description: data.description }
+        locales[locale] = {
+          label: data.label,
+          team: data.dev_team,
+          description: data.description,
+          source: data.source_link ?? data.source
+        }
       details[key] = { uuid, locales }
     }
     rules.push(rule)

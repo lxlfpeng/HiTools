@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { join, posix } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { readPerformance } from './performance.ts'
-import { devices, displayGeometry, packageId, quote, remotePath } from './protocol.ts'
+import { apkPaths, devices, displayGeometry, packageId, quote, remotePath } from './protocol.ts'
 import type { Package, StreamKind } from '../../shared/adb'
 
 export function defaultAdb() {
@@ -28,12 +28,12 @@ export function defaultAdb() {
 }
 
 // Never invoke a host shell. Only fixed commands and quoted arguments cross into Android's shell.
-export function run(path: string, args: string[], timeout = 15000, input?: string) {
+export function run(path: string, args: string[], timeout = 15000, input?: string, signal?: AbortSignal) {
   return new Promise<Buffer>((resolve, reject) => {
     const child = execFile(
       path,
       args,
-      { encoding: 'buffer', timeout, windowsHide: true, maxBuffer: 32 * 1024 * 1024 },
+      { encoding: 'buffer', timeout, signal, windowsHide: true, maxBuffer: 32 * 1024 * 1024 },
       (err, out, stderr) => {
         if (!err) return resolve(out)
         const detail = (stderr.toString().trim() || out.toString().trim()).slice(0, 500)
@@ -150,16 +150,22 @@ export function client(
     })
     return { proc, finished }
   }
-  async function transfer(remote: string, local: string, push: boolean) {
+  async function transfer(remote: string, local: string, push: boolean, signal?: AbortSignal) {
     const cmd = await fileCommand(remote, (push ? 'cat > ' : 'cat ') + quote(remote))
     if (!cmd.startsWith('run-as ')) {
-      await text(push ? ['push', local, remote] : ['pull', remote, local], 1800000)
+      await run(
+        path,
+        [...args(), ...(push ? ['push', local, remote] : ['pull', remote, local])],
+        1800000,
+        undefined,
+        signal
+      )
       return
     }
     const { proc, finished } = streamFile(cmd)
     const io = push
       ? pipeline(createReadStream(local), proc.stdin)
-      : pipeline(proc.stdout, createWriteStream(local, { flags: 'wx' }))
+      : pipeline(proc.stdout, createWriteStream(local, { flags: 'wx' }), { signal })
     if (push) proc.stdout.resume()
     else proc.stdin.end()
     try {
@@ -168,7 +174,7 @@ export function client(
       if (proc.exitCode === null) proc.kill()
     }
   }
-  const pull = (remote: string, local: string) => transfer(remote, local, false)
+  const pull = (remote: string, local: string, signal?: AbortSignal) => transfer(remote, local, false, signal)
   async function upload(
     file: string,
     dest: string,
@@ -329,12 +335,9 @@ export function client(
     const cmd = kind === 'shell' ? ['shell', '-e', 'none', '-tt'] : ['logcat', '-B', '-T', since ?? '300']
     return spawn(path, [...args(), ...cmd], { windowsHide: true })
   }
-  async function apk(pkg: string, user: string) {
-    const source = (await shell('pm path --user ' + user + ' ' + pkg))
-      .split(/\r?\n/)
-      .find((s) => s.startsWith('package:/') && s.endsWith('.apk'))
-    if (!source) throw Error('未找到 APK')
-    return remotePath(source.slice(8))
+  async function apks(pkg: string, user: string) {
+    if (!packageId.test(pkg) || !/^\d+$/.test(user)) throw Error('无效的应用或用户')
+    return apkPaths(await shell('pm path --user ' + user + ' ' + pkg))
   }
   return {
     isCurrent: current,
@@ -362,7 +365,7 @@ export function client(
     capture,
     preview,
     stream,
-    apk
+    apks
   }
 }
 export function isPng(data: Buffer) {

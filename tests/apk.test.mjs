@@ -170,3 +170,214 @@ test('byte matcher preserves suffixes, overlapping and non-ASCII markers', () =>
 test('APK parsing rejects an invalid ZIP instead of presenting an empty report', async () => {
   await assert.rejects(analyze(new Uint8Array([1, 2, 3]), base))
 })
+
+test('same file, path + basename and ABI duplicates cannot corroborate a packer', () => {
+  const { parserProfile: s, result } = inspector(base)
+  s.onEntry('base.apk', 'assets/libjiagu.so')
+  s.onEntry('split.apk', 'lib/arm64-v8a/libjiagu.so')
+  s.onEntry('split.apk', 'lib/x86/libjiagu.so')
+  const groups = () => matchRules(info, base, result).packGroups
+  assert.equal(groups()?.[0]?.confidence, '疑似')
+  assert.equal(groups()[0].evidence.length, 1)
+  assert.equal(groups()[0].evidence[0].paths.length, 3)
+  s.onEntry('base.apk', 'assets/.appkey')
+  assert.equal(groups()[0].confidence, '较高')
+  assert.equal(groups()[0].evidence.length, 2)
+})
+test('container names never count as high-confidence protection and framework pairs are required', () => {
+  const { parserProfile: s, result } = inspector(base)
+  s.onEntry('', 'config.fr.apk')
+  s.onEntry('', 'config.arm.apk')
+  assert.equal(
+    matchRules(info, base, result).packGroups?.find((g) => g.label === 'XAPK内嵌')?.confidence,
+    '打包格式'
+  )
+  assert.deepEqual(matchRules({ ...info, nativeLibraries: [lib('libapp.so')] }, base).frameworks, [])
+  assert.deepEqual(
+    matchRules({ ...info, nativeLibraries: [lib('libapp.so'), lib('libflutter.so')] }, base).frameworks,
+    ['Flutter']
+  )
+})
+test('user pack and safety rules remain attributable, bounded and separate from SDK rules', async (t) => {
+  const profile = await temp(t)
+  const store = ruleStore({ bundled, profile, custom: () => localCustomRules(profile) })
+  const rules = [
+    { type: 10, name: 'assets/marker', label: '本地方案' },
+    { type: 13, name: 'AppMarker', label: '本地方案' },
+    { type: 22, name: 'MyProbe', label: '调试检测' }
+  ]
+  const first = await store.center()
+  await store.saveCustom(rules, first.customId)
+  const snapshot = await store.snapshot()
+  const { parserProfile: s, result } = inspector(snapshot)
+  s.onEntry('', 'assets/marker.bak')
+  s.onEntry('', 'assets/marker')
+  s.onDex('', 'classes.dex', new TextEncoder().encode('AppMarker MyProbe'))
+  s.onDex('', 'classes2.dex', new TextEncoder().encode('AppMarker MyProbe'))
+  const [group] = matchRules(info, snapshot, result).packGroups
+  assert.equal(group.source, '自定义')
+  assert.equal(group.evidence.length, 2)
+  assert.equal(group.evidence.find((x) => x.patterns.includes('AppMarker')).paths.length, 2)
+  assert.deepEqual(
+    result.antiHits.map((x) => [x.category, x.source]),
+    [
+      ['debug', '自定义'],
+      ['debug', '自定义']
+    ]
+  )
+  await assert.rejects(
+    store.saveCustom(
+      Array.from({ length: 100 }, (_, i) => ({ type: 20, name: 'a'.repeat(400) + i, label: 'test' })),
+      (await store.center()).customId
+    ),
+    /DEX/
+  )
+})
+test('exports preserve analysis evidence and warnings, and escape untrusted file content', async () => {
+  const api = await import('../src/renderer/src/features/apk/export.ts')
+  assert.equal(typeof api.renderReport, 'function')
+  const { parserProfile: s, result } = inspector(base)
+  s.onEntry('', 'assets/jiagu_data.bin')
+  s.onDex('', 'classes.dex', new TextEncoder().encode('isVpnUsed'))
+  const report = matchRules(
+    {
+      ...info,
+      appName: '<script>alert(1)</script>',
+      packageName: 'example.app',
+      buildFeatures: { kotlinDetected: true },
+      signatures: { schemes: ['V2'], certificates: [] }
+    },
+    { ...base, warnings: ['使用内置规则'] },
+    result
+  )
+  const file = { name: 'sample.apk', size: 2048 }
+  const json = JSON.parse(api.renderReport('json', report, file))
+  assert.equal(json.packageName, 'example.app')
+  assert.equal(json.packGroups[0].label, 'apktoolplus')
+  assert.equal(json.file.size, 2048)
+  assert.equal(json.sdks[0].icon, undefined)
+  for (const kind of ['md', 'html']) {
+    const out = api.renderReport(kind, report, file)
+    assert.doesNotMatch(out, /<script>/)
+    for (const term of [
+      'example.app',
+      '使用内置规则',
+      'isVpnUsed',
+      'apktoolplus',
+      'libmarsxlog.so',
+      'sample.apk',
+      'V2',
+      'android.permission.INTERNET'
+    ])
+      assert.ok(out.includes(term), term)
+  }
+})
+test('background checks are opt-in and obey the configured cadence across launches', async () => {
+  const api = await import('../src/main/apkRules.ts')
+  assert.equal(typeof api.checkDue, 'function')
+  const now = 1000000000
+  assert.equal(api.checkDue('off', 0, true, now), false)
+  assert.equal(api.checkDue('startup', now, true, now), true)
+  assert.equal(api.checkDue('startup', 0, false, now), false)
+  assert.equal(api.checkDue('daily', now - 80000000, true, now), false)
+  assert.equal(api.checkDue('daily', now - 86400000, false, now), true)
+  assert.equal(api.checkDue('weekly', now - 86400000, true, now), false)
+  assert.equal(api.checkDue('weekly', now - 604800000, false, now), true)
+})
+
+test('confidence is order-independent and repeated regexes do not corroborate themselves', () => {
+  const hits = [
+    ['lib/a.so', 'alpha'],
+    ['lib/a.so', 'beta'],
+    ['lib/b.so', 'alpha'],
+    ['lib/c.so', 'beta']
+  ].map(([path, pattern]) => ({ source: '自定义', kind: 'other', pattern, path, label: 'sample' }))
+  const classify = (packHits) =>
+    matchRules(info, base, { packHits, antiHits: [], dexCount: 0, partial: false }).packGroups[0].confidence
+  assert.equal(classify(hits), '较高')
+  assert.equal(classify(hits.slice().reverse()), '较高')
+  assert.equal(classify([hits[0], hits[2]]), '疑似')
+})
+test('combined DEX rules fit in the worker even with full-size upstream packages', async () => {
+  const { parseCustom } = await import('../src/main/apkRules.ts')
+  const rules = Array.from({ length: 40 }, (_, i) => ({
+    type: 20,
+    name: 'x'.repeat(450) + i,
+    label: 'marker'
+  }))
+  assert.throws(() => parseCustom(JSON.stringify({ schema: 1, rules })), /DEX/)
+})
+
+async function archiveOf(rows) {
+  const { ZipFile } = await import('yazl')
+  const { buffer } = await import('node:stream/consumers')
+  const zip = new ZipFile()
+  for (const [name, value] of Object.entries(rows)) zip.addBuffer(value, name, { compress: false })
+  zip.end()
+  return buffer(zip.outputStream)
+}
+
+test('a container reads base resources and ELF once and respects the actual shared extraction budget', async () => {
+  const { readAndroidPackageInfo } = await import('../vendor/libchecker/apk.js')
+  const manifest = Buffer.from(await readFile('tests/fixtures/adb-manifest.b64', 'utf8'), 'base64')
+  const resources = Buffer.alloc(96)
+  const inner = await archiveOf({
+    'AndroidManifest.xml': manifest,
+    'resources.arsc': resources,
+    'lib/x86/libdemo.so': Buffer.alloc(32)
+  })
+  const outer = await archiveOf({ 'base.apk': inner })
+  const stages = []
+  const maxExtractedBytes = inner.length + manifest.length + resources.length
+  const result = await readAndroidPackageInfo(outer, { parserProfile: { stages }, maxExtractedBytes })
+  assert.equal(result.packageName, 'dev.a')
+  assert.equal(result.nativeLibraries.length, 1)
+  assert.equal(stages.filter((x) => x.stage === 'extract-native-library-elf').length, 1)
+  await assert.rejects(readAndroidPackageInfo(outer, { maxExtractedBytes: maxExtractedBytes - 1 }), /budget/)
+})
+
+test('SDK rule imports reject malformed detail fields and dictionaries before switching versions', () => {
+  const { rules } = JSON.parse(base.catalog)
+  const catalog = { rules: [rules[0]], details: {}, icons: {} }
+  for (const invalid of [
+    { details: [] },
+    { icons: [] },
+    { details: { id: { uuid: 'xx', locales: { en: { source: 123 } } } } },
+    { details: { id: { uuid: 'xx', locales: { en: 42 } } } },
+    { rules: [{ ...rules[0], detailKey: {} }] }
+  ]) {
+    assert.throws(
+      () => decodePack('sdk', encodePack('sdk', base.versions.sdk, { ...catalog, ...invalid })),
+      /规则/
+    )
+  }
+})
+
+test('APK group details use English as fallback for missing fields in a Chinese translation', () => {
+  const catalog = JSON.parse(base.catalog)
+  const d = catalog.details['0::libmarsxlog.so']
+  d.locales = {
+    'zh-Hans': { label: 'Mars' },
+    en: { label: 'Mars', team: 'Team', description: 'English description' }
+  }
+  const result = matchRules(info, { ...base, catalog: JSON.stringify(catalog) })
+  const sdk = result.sdks.find((s) => s.name === 'Mars')
+  assert.equal(sdk.team, 'Team')
+  assert.equal(sdk.description, 'English description')
+})
+
+test('compiled inspection rules keep hits and partial flags isolated per application', async () => {
+  const api = await import('../src/renderer/src/features/apk/inspect.ts')
+  assert.equal(typeof api.compileInspector, 'function')
+  const create = api.compileInspector(base)
+  const a = create()
+  a.parserProfile.onEntry('', 'assets/jiagu_data.bin')
+  a.parserProfile.onDex('', 'classes.dex', new TextEncoder().encode('ro.kernel.qemu'))
+  a.parserProfile.onSkippedSplit()
+  const b = create()
+  assert.deepEqual(b.result, { dexCount: 0, packHits: [], antiHits: [], partial: false })
+  b.parserProfile.onEntry('', 'assets/jiagu_data.bin')
+  assert.equal(b.result.packHits.length, 1)
+  assert.equal(a.result.partial, true)
+  assert.ok(a.result.antiHits.length)
+})

@@ -58,14 +58,26 @@ function pattern(value: string, unicode = false) {
 }
 
 export interface Catalog {
-  rules: { name: string; label: string; type: (typeof ruleTypes)[number]; isRegexRule: boolean }[]
+  rules: {
+    name: string
+    label: string
+    type: (typeof ruleTypes)[number]
+    isRegexRule: boolean
+    detailKey?: string
+  }[]
   details: Record<
     string,
-    { uuid: string; locales: Record<string, { label?: string; description?: string; team?: string }> }
+    {
+      uuid: string
+      locales: Record<string, { label?: string; description?: string; team?: string; source?: string }>
+    }
   >
   icons: Record<string, string>
 }
 export type DataMap = { sdk: Catalog; pack: PackRule[]; anti: AntiRule[] }
+function dictionary(value: unknown) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
 export function decodePack<K extends RuleKind>(kind: K, pack: Pack): DataMap[K] {
   requireValid(
     pack?.schema === 1 &&
@@ -77,26 +89,37 @@ export function decodePack<K extends RuleKind>(kind: K, pack: Pack): DataMap[K] 
   validVersion(pack)
   const data = JSON.parse(pack.content)
   if (kind === 'sdk') {
+    requireValid(dictionary(data))
     const { rules, details, icons } = data as Catalog
-    requireValid(Array.isArray(rules) && rules.length > 0 && rules.length <= 50000 && details && icons)
+    requireValid(
+      Array.isArray(rules) &&
+        rules.length > 0 &&
+        rules.length <= 50000 &&
+        dictionary(details) &&
+        dictionary(icons)
+    )
     const seen = new Set<string>()
     for (const r of rules) {
+      requireValid(dictionary(r))
       const id = r.type + ':' + r.name
       requireValid(
         isLibCheckerRule(r) &&
           ruleTypes.includes(r.type) &&
           textField(r.name) &&
           textField(r.label) &&
+          (r.detailKey === undefined || (textField(r.detailKey) && Object.hasOwn(details, r.detailKey))) &&
           !seen.has(id)
       )
       seen.add(id)
       if (r.isRegexRule) pattern(r.name, true)
     }
     for (const d of Object.values(details)) {
-      requireValid(textField(d.uuid) && d.locales && typeof d.locales === 'object')
-      for (const l of Object.values(d.locales))
-        for (const field of [l.label, l.description, l.team])
-          requireValid(field === undefined || typeof field === 'string')
+      requireValid(dictionary(d) && textField(d.uuid) && dictionary(d.locales))
+      for (const l of Object.values(d.locales)) {
+        requireValid(dictionary(l))
+        for (const field of [l.label, l.description, l.team, l.source])
+          requireValid(field == null || typeof field === 'string')
+      }
     }
     for (const [name, svg] of Object.entries(icons)) {
       // Icons are only ever used as data: images, never injected into markup.

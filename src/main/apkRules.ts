@@ -1,7 +1,7 @@
 import { readFile, stat, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  ruleTypes,
+  customTypes,
   ruleKinds,
   packTypes,
   antiTypes,
@@ -42,14 +42,19 @@ export function parseCustom(input: string): CustomRule[] {
   if (value?.schema !== 1 || !Array.isArray(value.rules) || value.rules.length > 2000)
     throw Error('自定义规则格式无效或超过 2,000 条')
   const keys = new Set<string>()
+  let dexBytes = 0
   return value.rules.map(({ type, name, label }: CustomRule) => {
     if (
-      !ruleTypes.includes(type) ||
+      typeof type !== 'number' ||
+      !Object.hasOwn(customTypes, type) ||
       ![name, label].every(
         (s) => typeof s === 'string' && s.trim() === s && s.length > 0 && s.length <= 512 && !/[\r\n]/.test(s)
       )
     )
       throw Error('请填写有效的类型、特征与名称，每项最多 512 字符')
+    if (type >= 13) dexBytes += Buffer.byteLength(name)
+    // The 16-bit matcher also holds up to 48,000 bytes of bundled feature data.
+    requireValid(dexBytes <= 16000, '自定义 DEX 特征总长度不能超过 16,000 字节')
     const key = type + ':' + name
     if (keys.has(key)) throw Error('同类型的特征不能重复')
     keys.add(key)
@@ -76,14 +81,15 @@ function version({ version, revision }: Pack): RuleVersion {
 
 export function ruleStore(sources: RuleSources) {
   const folder = sources.profile ? join(sources.profile, 'apk-rules') : undefined
-  const cache = new Map<RuleKind, Pack>()
+  const cache = new Map<RuleKind, { base: Pack; data: DataMap[RuleKind] }>()
   async function read<K extends RuleKind>(kind: K, warnings: string[] = []) {
-    let base = cache.get(kind)
-    if (!base) {
-      base = await bundledPack(sources.bundled, kind)
-      decodePack(kind, base)
-      cache.set(kind, base)
+    let cached = cache.get(kind)
+    if (!cached) {
+      const base = await bundledPack(sources.bundled, kind)
+      cached = { base, data: decodePack(kind, base) }
+      cache.set(kind, cached)
     }
+    const { base } = cached
     let state: History = { current: null }
     let installed: DataMap[K] | undefined
     if (folder) {
@@ -106,7 +112,7 @@ export function ruleStore(sources: RuleSources) {
       }
     }
     const current = state.current ?? base
-    const data = installed ?? decodePack(kind, current)
+    const data = installed ?? (cached.data as DataMap[K])
     const previous = state.previous === undefined ? undefined : (state.previous ?? base).version
     return { base, current, state, previous, data }
   }
@@ -123,6 +129,11 @@ export function ruleStore(sources: RuleSources) {
     requireValid(folder)
     await mkdir(folder, { recursive: true })
     await atomicWrite(join(folder, name), (f) => f.writeFile(content))
+  }
+  async function customBackup() {
+    const { rules, id } = await custom([])
+    requireValid(id !== 'invalid', '自定义规则不可读取，已取消导出。请先检查 custom.json')
+    return { schema: 1, rules }
   }
   async function saveCustom(rules: CustomRule[], id: string) {
     const active = await custom([])
@@ -188,7 +199,7 @@ export function ruleStore(sources: RuleSources) {
       versions: { sdk: version(sdk.current), pack: version(pack.current), anti: version(anti.current) }
     }
   }
-  return { read, change, center, snapshot, saveCustom }
+  return { read, change, center, snapshot, saveCustom, customBackup }
 }
 export function loadApkRules(sources: RuleSources) {
   return ruleStore(sources).snapshot()
@@ -212,4 +223,14 @@ function describe(kind: RuleKind, data: DataMap[RuleKind]): RuleInfo['rows'] {
       r[f].map((name) => ({ name, label: r.label, type: packTypes[f] }))
     )
   )
+}
+export function checkDue(
+  interval: import('../shared/apk').Interval,
+  last: number,
+  startup: boolean,
+  now: number
+) {
+  if (interval === 'startup') return startup
+  if (interval === 'off') return false
+  return !last || now - last >= (interval === 'daily' ? 1 : 7) * 86400000
 }

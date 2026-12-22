@@ -1,9 +1,18 @@
-import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
+import { app, dialog, ipcMain, shell, type BrowserWindow } from 'electron'
 import { join } from 'node:path'
-import { ruleKinds, type RuleCommand, type RuleResponse } from '../shared/apk.ts'
-import { ruleStore, localCustomRules, parseCustom, readBounded } from './apkRules.ts'
-import { requireValid, decodePack } from './apkSources.ts'
+import {
+  intervals,
+  projectUrl,
+  type CheckStatus,
+  type Interval,
+  ruleKinds,
+  type RuleCommand,
+  type RuleResponse
+} from '../shared/apk.ts'
+import { checkDue, ruleStore, localCustomRules, parseCustom, readBounded } from './apkRules.ts'
+import { validVersion, requireValid, decodePack } from './apkSources.ts'
 import { checkRelease, downloadPack } from './apkUpdates.ts'
+import { mkdir } from 'node:fs/promises'
 import { atomicWrite } from './atomic.ts'
 
 export function installApkCenter(getWindow: () => BrowserWindow | null, profile: string) {
@@ -17,28 +26,128 @@ export function installApkCenter(getWindow: () => BrowserWindow | null, profile:
     if (!win || event.senderFrame !== win.webContents.mainFrame) throw Error('Invalid sender')
     return win
   }
+  ipcMain.handle('apk:project', async (event, value: unknown) => {
+    const win = authorize(event)
+    const url = projectUrl(value)
+    if (!win.isFocused() || !url) throw Error('无效的项目链接')
+    await shell.openExternal(url)
+  })
   ipcMain.handle('apk:rules', (event) => {
     authorize(event)
     return store.snapshot()
   })
+  const file = join(profile, 'apk-rules', 'checks.json')
+  let status: CheckStatus = { interval: 'off', last: 0, updates: {}, failed: [] }
+  const ready = readBounded(file, 8192)
+    .then((raw) => {
+      const value = JSON.parse(raw)
+      if (typeof value.interval !== 'string' || !Object.hasOwn(intervals, value.interval)) return
+      const next: CheckStatus = {
+        interval: value.interval,
+        last: Number.isSafeInteger(value.last) ? value.last : 0,
+        updates: {},
+        failed: []
+      }
+      for (const kind of ruleKinds) {
+        const update = value.updates?.[kind]
+        if (update) {
+          validVersion(update)
+          next.updates[kind] = update
+        }
+        if (value.failed?.includes(kind)) next.failed.push(kind)
+      }
+      status = next
+    })
+    .catch(() => {})
+  let pending = Promise.resolve()
+  function persist(next: CheckStatus) {
+    status = next
+    getWindow()?.webContents.send('apk:checks', next)
+    pending = pending
+      .catch(() => {})
+      .then(async () => {
+        await mkdir(join(profile, 'apk-rules'), { recursive: true })
+        await atomicWrite(file, (f) => f.writeFile(JSON.stringify(next)))
+      })
+    return pending
+  }
+  let running = false
+  async function check(startup: boolean) {
+    await ready
+    const start = status
+    if (running || !checkDue(start.interval, start.last, startup, Date.now())) return
+    running = true
+    try {
+      const next: CheckStatus = {
+        interval: start.interval,
+        last: Date.now(),
+        updates: { ...start.updates },
+        failed: []
+      }
+      const upstream = checkRelease('pack')
+      await Promise.all(
+        ruleKinds.map(async (kind) => {
+          try {
+            const { version, revision } = await (kind === 'sdk' ? checkRelease(kind) : upstream)
+            const { current } = await store.read(kind)
+            if (version > current.version) next.updates[kind] = { version, revision }
+            else delete next.updates[kind]
+          } catch {
+            next.failed.push(kind)
+          }
+        })
+      )
+      if (status === start) await persist(next)
+    } finally {
+      running = false
+    }
+  }
+  const tick = (startup = false) => {
+    void check(startup).catch(() => {})
+  }
+  tick(true)
+  setInterval(tick, 60_000).unref()
+  async function schedule(interval: Interval) {
+    requireValid(typeof interval === 'string' && Object.hasOwn(intervals, interval))
+    const previous = status
+    try {
+      await persist({ interval, last: 0, updates: {}, failed: [] })
+    } catch (error) {
+      status = previous
+      getWindow()?.webContents.send('apk:checks', previous)
+      throw error
+    }
+    tick()
+  }
   let writing = false
   async function run(win: BrowserWindow, cmd: RuleCommand): Promise<RuleResponse> {
     const done = async (message: string) => ({ center: await store.center(), message, changed: true })
-    if (cmd.op === 'list') return { center: await store.center() }
+    await ready
+    if (cmd.op === 'schedule') {
+      await schedule(cmd.interval)
+      return { status, message: '已保存检查频率' }
+    }
+    if (cmd.op === 'list') return { center: await store.center(), status }
+    if (cmd.op === 'status') return { status }
     if (cmd.op === 'save') {
       await store.saveCustom(cmd.rules, cmd.customId)
       return done('自定义规则已保存')
     }
     const kind = cmd.kind
+    async function clearReminder() {
+      if (kind === 'custom' || (!status.updates[kind] && !status.failed.includes(kind))) return
+      const updates = { ...status.updates }
+      delete updates[kind]
+      await persist({ ...status, updates, failed: status.failed.filter((k) => k !== kind) }).catch(() => {})
+    }
     requireValid(kind === 'custom' || ruleKinds.includes(kind))
     const filters = [{ name: 'HiTools 规则', extensions: ['json'] }]
     if (cmd.op === 'export') {
+      // Snapshot the data before asking for a destination. The fallback empty
+      // list used for analysis is not a valid backup of an unreadable file.
+      const data = kind === 'custom' ? await store.customBackup() : (await store.read(kind)).current
       const result = await dialog.showSaveDialog(win, { filters, defaultPath: 'hitools-' + kind + '.json' })
       if (result.canceled || !result.filePath) return {}
-      const data =
-        kind === 'custom'
-          ? { schema: 1, rules: (await store.center()).custom }
-          : (await store.read(kind)).current
       await atomicWrite(result.filePath, (f) => f.writeFile(JSON.stringify(data, null, 2) + '\n'))
       return { message: '已导出规则' }
     }
@@ -49,6 +158,7 @@ export function installApkCenter(getWindow: () => BrowserWindow | null, profile:
       if (kind === 'custom') {
         const incoming = parseCustom(raw)
         const { custom, customId } = await store.center()
+        requireValid(customId !== 'invalid', '自定义规则不可读取，请先检查 custom.json')
         const merged = new Map([...custom, ...incoming].map((r) => [r.type + ':' + r.name, r]))
         const overwrite = custom.length + incoming.length - merged.size
         const confirm = await dialog.showMessageBox(win, {
@@ -74,6 +184,7 @@ export function installApkCenter(getWindow: () => BrowserWindow | null, profile:
         })
         if (confirm.response !== 0) return {}
         await store.change(kind, pack)
+        await clearReminder()
       }
       return done('导入成功')
     }
@@ -85,10 +196,14 @@ export function installApkCenter(getWindow: () => BrowserWindow | null, profile:
     requireValid(cmd.op === 'check' || cmd.op === 'update')
     const release = await checkRelease(kind)
     const { current } = await store.read(kind)
-    if (release.version <= current.version) return { message: '当前已是最新版本' }
+    if (release.version <= current.version) {
+      await clearReminder()
+      return { message: '当前已是最新版本' }
+    }
     if (cmd.op === 'check') return { available: release, message: '发现新版本' }
     const candidate = await downloadPack(kind, release)
     await store.change(kind, candidate)
+    await clearReminder()
     return done('已更新到最新版本')
   }
   ipcMain.handle('apk:manage', async (event, cmd: RuleCommand): Promise<RuleResponse> => {

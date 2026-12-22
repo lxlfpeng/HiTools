@@ -237,15 +237,16 @@ async function readPackageContainerInfo(packageBytes, apkEntries, options = {}) 
   const nativeLibraries = await withParserProfileStage(options.parserProfile, "collect-contained-native-libraries", {
     apkSources: apkSources.length,
   }, () => collectContainedNativeLibraries(apkSources, options.parserProfile));
-  const iconResources = await withParserProfileStage(options.parserProfile, "read-contained-icon-resources", {
+  const { iconResources, baseResources } = await withParserProfileStage(options.parserProfile, "read-contained-icon-resources", {
     apkSources: apkSources.length,
-  }, () => readContainedIconResources(apkSources, selectedSource, options.parserProfile));
+  }, () => readContainedIconResources(apkSources, selectedSource, options));
   const apkInfo = await readApkInfoFromZipSource(selectedSource, {
     ...options,
     scanDex: options.scanDex ?? true,
     nativeLibraries,
     iconSource: buildContainedIconSource(apkSources, selectedSource),
     iconResources,
+    baseResources,
   });
   const archiveApkEntries = [];
   const archiveApkEntryDetails = [];
@@ -331,17 +332,22 @@ async function extractContainedApkSource(packageBytes, apkEntry, parserProfile, 
   };
 }
 
-async function readContainedIconResources(apkSources, selectedSource, parserProfile) {
+async function readContainedIconResources(apkSources, selectedSource, options) {
   const resources = [];
+  let baseResources = null;
 
   for (const source of orderedApkSources(apkSources, selectedSource)) {
-    const parsed = await readApkResources(source, { parserProfile });
+    const parsed = await readApkResources(source, {
+      maxEntryBytes: options.maxResourceBytes,
+      parserProfile: options.parserProfile,
+    });
+    if (source === selectedSource) baseResources = parsed;
     if (parsed) {
       resources.push(parsed);
     }
   }
 
-  return combineResourceResolvers(resources);
+  return { iconResources: combineResourceResolvers(resources), baseResources };
 }
 
 function combineResourceResolvers(resources) {
@@ -579,24 +585,23 @@ function isLikelySplitApkFileName(fileName) {
 
 /**
  * @param {{ zipEntries: Map<string, { compressedSize?: number, uncompressedSize?: number }>, extractEntry: (entry: object) => Promise<Uint8Array>, apkBytes?: Uint8Array, path?: string }} source
- * @param {{ scanDex?: boolean, nativeLibraries?: import("./contracts.js").ApkNativeLibrary[], iconSource?: object, iconResources?: object, maxSignatureEntryBytes?: number, maxResourceBytes?: number, parseNativeElf?: boolean, parserProfile?: object }} [options]
+ * @param {{ scanDex?: boolean, nativeLibraries?: import("./contracts.js").ApkNativeLibrary[], iconSource?: object, iconResources?: object, baseResources?: object | null, maxSignatureEntryBytes?: number, maxResourceBytes?: number, parseNativeElf?: boolean, parserProfile?: object }} [options]
  * @returns {Promise<ApkInfo>}
  */
 export async function readApkInfoFromZipSource(source, options = {}) {
   const zipEntries = source.zipEntries;
-  const nativeLibraries = await withParserProfileStage(options.parserProfile, "collect-native-libraries", {
+  const nativeLibraries = options.nativeLibraries ?? await withParserProfileStage(options.parserProfile, "collect-native-libraries", {
     source: source.path || "apk",
     zipEntries: zipEntries.size,
   }, () => collectNativeLibraries(source, {
     parseElf: options.parseNativeElf ?? Boolean(source.apkBytes),
     parserProfile: options.parserProfile,
   }));
-  const nativeLibrariesForValidation = options.nativeLibraries || nativeLibraries;
   const buildFeaturesPromise = withParserProfileStage(options.parserProfile, "detect-build-features", {
     source: source.path || "apk",
   }, () => detectBuildFeatures(source, {
     ...options,
-    nativeLibraries: nativeLibrariesForValidation,
+    nativeLibraries,
   }));
   const signaturesPromise = withParserProfileStage(options.parserProfile, "read-apk-signatures", {
     source: source.path || "apk",
@@ -604,7 +609,9 @@ export async function readApkInfoFromZipSource(source, options = {}) {
     maxSignatureEntryBytes: options.maxSignatureEntryBytes,
     parserProfile: options.parserProfile,
   }));
-  const resourcesPromise = withParserProfileStage(options.parserProfile, "read-apk-resources", {
+  // Containers already extracted the base table for icon lookup. A null table
+  // is also a completed read and must not be charged to the ZIP budget twice.
+  const resourcesPromise = options.baseResources !== undefined ? options.baseResources : withParserProfileStage(options.parserProfile, "read-apk-resources", {
     source: source.path || "apk",
   }, () => readApkResources(source, {
     maxEntryBytes: options.maxResourceBytes,
@@ -3955,7 +3962,8 @@ function concatByteChunks(chunks, totalSize) {
   return output;
 }
 
-function parseAndroidManifest(manifestBuffer) {
+// HiTools: reuse the same AXML reader for device-side manifest extraction.
+export function parseAndroidManifest(manifestBuffer) {
   const bytes = toUint8Array(manifestBuffer);
   if (readUint16(bytes, 0) !== RES_XML_TYPE) {
     throw new Error("AndroidManifest.xml 不是有效的二进制 XML");

@@ -13,15 +13,9 @@ import type { Package } from '../../../../shared/adb'
 import { FlatDialog } from '../../components/FlatDialog'
 import { useApp } from '../../store'
 import { useRead } from './common'
+import { iconUrl } from './iconUrl'
 import './applications.scss'
 
-import fallback from './package-default.svg'
-
-export function iconUrl(app: Package) {
-  return !app.defaultIcon && app.icon && /^[a-zA-Z0-9+/=]+$/.test(app.icon)
-    ? 'data:image/png;base64,' + app.icon
-    : fallback
-}
 export function packageStatus(app: Package) {
   if (!app.enabled && app.frozen === null) return '速冻状态未知'
   return app.enabled ? '已启用' : app.frozen ? '已速冻' : '已禁用'

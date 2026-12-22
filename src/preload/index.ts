@@ -6,9 +6,26 @@ const blocked = () =>
     (el) => el.getClientRects().length
   )
 const desktop: Desktop = {
+  onApkChecks(fn) {
+    const listener = (_event: Electron.IpcRendererEvent, status: Parameters<typeof fn>[0]) => fn(status)
+    ipcRenderer.on('apk:checks', listener)
+    return () => {
+      ipcRenderer.removeListener('apk:checks', listener)
+    }
+  },
   manageApkRules: (cmd) => ipcRenderer.invoke('apk:manage', cmd),
+  openApkProject: (url) => ipcRenderer.invoke('apk:project', url),
   apkRules: () => ipcRenderer.invoke('apk:rules'),
   adb: {
+    readApk: (id, source) => ipcRenderer.invoke('adb:apk-read', id, source),
+    cancelApk: (id) => ipcRenderer.send('adb:apk-cancel', id),
+    onApkProgress(receive) {
+      const listener = (_: Electron.IpcRendererEvent, id: string, stage: string) => receive(id, stage)
+      ipcRenderer.on('adb:apk-progress', listener)
+      return () => {
+        ipcRenderer.removeListener('adb:apk-progress', listener)
+      }
+    },
     onManagerTheme(receive) {
       const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)
       ipcRenderer.on('adb:manager-theme', listener)

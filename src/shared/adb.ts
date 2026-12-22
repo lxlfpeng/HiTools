@@ -101,6 +101,13 @@ export type RecordEvent =
       state: 'recording' | 'receiving'
       touchesUnavailable: boolean
     }
+export interface QuickFeatures {
+  id: string
+  manifest: string
+  libraries: string[]
+  partial: boolean
+}
+export type QuickResult = QuickFeatures | { id: string; error: string }
 export interface AdbResults {
   devices: { path: string; devices: Device[] }
   openManager: void
@@ -134,6 +141,14 @@ export interface AdbResults {
   push: string
   pull: string
   apps: { user: string; rows: Package[] }
+  scanApps: {
+    user: string
+    deviceKey: string
+    sessionId: number
+    rows: Pick<Package, 'id' | 'system' | 'label' | 'version' | 'key' | 'icon'>[]
+  }
+  scanCheck: string
+  scanFeatures: QuickResult[]
   processApps: { user: string; rows: Package[] }
   appUser: string
   app: Package | null
@@ -197,7 +212,22 @@ export interface PackageResult {
   completed: string[]
   failures: string[]
 }
+export interface InstalledApp {
+  origin?: 'stats'
+  serial: string
+  sessionId: number
+  user: string
+  pkg: string
+}
+export interface ApkChunk {
+  name: string
+  size: number
+  bytes: Uint8Array<ArrayBuffer>
+}
 export interface AdbBridge {
+  readApk: (id: string, source?: InstalledApp) => Promise<ApkChunk>
+  cancelApk: (id: string) => void
+  onApkProgress: (receive: (id: string, stage: string) => void) => () => void
   onManagerTheme: (receive: (theme: import('./settings').Theme) => void) => () => void
   onManager: (receive: (event: ManagerEvent) => void) => () => void
   onDevices: (receive: (list: DeviceList) => void) => () => void

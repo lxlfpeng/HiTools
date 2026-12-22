@@ -1,5 +1,6 @@
 import {
   AlignJustify,
+  ChartNoAxesColumn,
   Asterisk,
   Braces,
   Clock3,
@@ -183,8 +184,19 @@ export const tools: Tool[] = [
     icon: PackageSearch,
     accent: 'green',
     summary: '查看应用信息、SDK、原生库与签名',
-    keywords: 'Android 安装包 apk apks apkm xapk libchecker 组件 权限 证书 so ABI 加固 安全特征 root 反调试 规则管理',
+    keywords:
+      'Android 安装包 apk apks apkm xapk libchecker 组件 权限 证书 so ABI 加固 安全特征 root 反调试 规则管理',
     view: lazy(() => import('./features/apk/Apk'))
+  },
+  {
+    id: 'stats',
+    title: '应用统计',
+    group: 'android',
+    icon: ChartNoAxesColumn,
+    accent: 'green',
+    summary: '扫描设备应用，查看 SDK 覆盖率和使用列表',
+    keywords: 'Android ADB 全设备 批量扫描 SDK 统计 聚合 LibChecker Native 库 权限 加固 安全特征',
+    view: lazy(() => import('./features/stats/Stats'))
   }
 ]
 
