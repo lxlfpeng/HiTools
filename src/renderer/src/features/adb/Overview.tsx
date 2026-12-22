@@ -3,6 +3,7 @@ import Grid from 'luna-data-grid/react'
 import 'luna-data-grid/css'
 import './overview.scss'
 import {
+  Camera,
   Copy,
   Terminal,
   RotateCcw,
@@ -25,6 +26,9 @@ import {
   Microchip,
   Monitor
 } from 'lucide-react'
+import { RecordingsButton, type RecordingLibrary } from './LocalRecordings'
+import { Screen } from './Screen'
+import { useScreenRecorder } from './ScreenRecorder'
 import { FlatDialog } from '../../components/FlatDialog'
 import { bridge, FieldDialog, reason, Status, useAdbTheme, useRead } from './common'
 
@@ -41,11 +45,11 @@ const groups = [
   },
   { title: '显示', icon: Monitor, keys: ['物理分辨率', '当前分辨率', '屏幕密度', '字体缩放'] }
 ]
-export interface OverviewControls {
+interface HostControls {
   busy: boolean
   action: (kind: 'openAdbCli' | 'restartAdb' | 'rootMode') => Promise<void>
 }
-export function HostButtons({ busy, action }: OverviewControls) {
+export function HostButtons({ busy, action }: HostControls) {
   return (
     <>
       <button title="ADB 命令行" disabled={busy} onClick={() => action('openAdbCli')}>
@@ -58,9 +62,14 @@ export function HostButtons({ busy, action }: OverviewControls) {
   )
 }
 
-export function Overview({ busy, action }: OverviewControls) {
+export interface OverviewControls extends HostControls {
+  library: RecordingLibrary
+}
+
+export function Overview({ busy, action, library }: OverviewControls) {
   const s = useRead('overview')
   const [modal, show] = useState('')
+  const recorder = useScreenRecorder(s, library, busy)
   const rooted = s.data?.adbUid === '0'
   const values: Record<string, string> = { ...s.data, 序列号: s.serial }
   return (
@@ -76,20 +85,39 @@ export function Overview({ busy, action }: OverviewControls) {
         >
           <LockOpen />
         </button>
-        <button title="端口映射" disabled={busy} onClick={() => show('port')}>
+        <button title="端口映射" disabled={busy || recorder.recording} onClick={() => show('port')}>
           <ArrowDownUp />
         </button>
-        <button title="遥控器" disabled={busy} onClick={() => show('remote')}>
+        <button title="遥控器" disabled={busy || recorder.recording} onClick={() => show('remote')}>
           <Gamepad2 />
         </button>
+        <i />
+        <button title="截图" disabled={busy || recorder.recording} onClick={() => show('screenshot')}>
+          <Camera />
+        </button>
+        {recorder.button}
+        <RecordingsButton library={library} disabled={recorder.recording} />
         <span className="spacer" />
-        <button className="font-adjust" disabled={busy || s.busy} onClick={() => show('font')}>
+        <button
+          className="font-adjust"
+          disabled={busy || s.busy || recorder.recording}
+          onClick={() => show('font')}
+        >
           字体缩放
         </button>
         <button title="刷新" disabled={busy || s.busy || s.reading} onClick={s.refresh}>
           <RefreshCw />
         </button>
       </div>
+      {recorder.feedback}
+      {recorder.dialog}
+      {modal === 'screenshot' && (
+        <FlatDialog title="截图预览" width={820} onCancel={() => show('')}>
+          <div className="screenshot-preview">
+            <Screen />
+          </div>
+        </FlatDialog>
+      )}
       <div className="adb-scroll">
         <div className="adb-overview">
           {groups.map(({ title, icon: Icon, keys }) => (

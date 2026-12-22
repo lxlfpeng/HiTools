@@ -631,6 +631,9 @@ async function captureFixture(width = 360) {
 
 test('overview toolbar opens the remote with all 11 buttons and retains device information', async () => {
   await text('Review Phone').waitFor()
+  assert.equal(await page.getByRole('tab', { name: '屏幕', exact: true }).count(), 0)
+  assert.ok(await button('本地录屏').isDisabled())
+  assert.doesNotMatch(await read('commands'), /exec-out screencap/)
   const tools = panel.locator('.overview-tools button')
   assert.deepEqual(await tools.evaluateAll((els) => els.map((el) => el.title || el.innerText)), [
     'ADB 命令行',
@@ -638,6 +641,9 @@ test('overview toolbar opens the remote with all 11 buttons and retains device i
     'Root 模式',
     '端口映射',
     '遥控器',
+    '截图',
+    '录屏',
+    '本地录屏',
     '字体缩放',
     '刷新'
   ])
@@ -769,6 +775,69 @@ async function openManager() {
   await manager.getByText('Review Phone', { exact: true }).first().waitFor()
   return manager
 }
+
+test('device manager briefly reports only successful manual refreshes', async () => {
+  const mgr = await openManager()
+  const refresh = mgr.getByTitle('刷新', { exact: true })
+  const status = mgr.getByRole('status')
+  try {
+    const hint = await status.innerText()
+    assert.match(hint, /单击预览屏幕/)
+    await write('scan-error')
+    await refresh.click()
+    await mgr.getByText('未连接设备', { exact: true }).waitFor()
+    assert.doesNotMatch(await status.innerText(), /已刷新/)
+    await rm(file('scan-error'))
+    await run('', 'devices')
+    await mgr.getByText('review', { exact: true }).waitFor()
+    assert.equal(await status.innerText(), hint)
+
+    await refresh.click()
+    await mgr.getByText('已刷新', { exact: true }).waitFor({ timeout: 2500 })
+    await until(async () => (await status.innerText()) === hint)
+  } finally {
+    await mgr.close()
+  }
+})
+
+test('device manager confirms an ADB restart with no devices and refreshes after success', async () => {
+  const mgr = await openManager()
+  const restart = mgr.getByRole('button', { name: '重启 ADB', exact: true })
+  try {
+    await write('scan-error')
+    await assert.rejects(run('', 'devices'))
+    await mgr.getByText('未连接设备', { exact: true }).waitFor()
+    assert.ok(await restart.isEnabled())
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = () => new Promise((resolve) => (globalThis.answerRestart = resolve))
+    })
+    try {
+      await restart.click()
+      await until(() => app.evaluate(() => !!globalThis.answerRestart))
+      assert.ok(await restart.isDisabled())
+      await mgr.getByText('正在执行…', { exact: true }).waitFor()
+    } finally {
+      await app.evaluate(({ dialog }) => {
+        globalThis.answerRestart?.({ response: 1 })
+        delete globalThis.answerRestart
+        dialog.showMessageBox = async () => ({ response: 0 })
+      })
+    }
+    await until(() => restart.isEnabled())
+    assert.doesNotMatch(await read('commands'), /^(kill-server|start-server)$/m)
+
+    await rm(file('scan-error'))
+    await restart.click()
+    await mgr.getByText('review', { exact: true }).waitFor({ timeout: 2500 })
+    await mgr.getByText('本机 ADB 服务已重启', { exact: true }).waitFor()
+    assert.deepEqual((await read('commands')).match(/^(kill-server|start-server)$/gm), [
+      'kill-server',
+      'start-server'
+    ])
+  } finally {
+    await mgr.close()
+  }
+})
 
 test('device manager previews, filters and switches without tearing down the main ADB session', async () => {
   await captureFixture()
@@ -966,70 +1035,76 @@ async function testVideo(mimeType) {
     return bytes
   }, mimeType)
 }
-test('screen recording shares the preview, saves the MP4 and keeps the PNG available', async () => {
-  await captureFixture()
-  const mp4 = Buffer.from(await testVideo('video/mp4;codecs=avc1.42E01E'))
-  await write('movie.mp4', mp4)
-  await tab('屏幕')
-  await panel.getByAltText('设备截图').waitFor()
-  await button('录屏设置').click()
+const videoPreview = () => dialog().getByLabel('本地录屏预览')
+const closePreview = () => dialog().getByRole('button', { name: '关闭' }).click()
+async function startMovie() {
+  await button('录屏').click()
+  await dialog().getByRole('button', { name: '开始录屏' }).click()
+}
+async function saveMovie() {
+  await saveToOutput()
+  await dialog().getByRole('button', { name: '保存 MP4' }).click()
+  await dialog().getByText('录屏已保存').waitFor()
+}
+test('screen recording starts from overview, previews the MP4, and stops on tab change', async () => {
+  await prepareMovie()
+  await button('录屏').click()
   await dialog().getByLabel('分辨率').selectOption('480')
   await dialog().getByLabel('码率').selectOption('2')
   await dialog().getByLabel('时长上限').selectOption('15')
-  await dialog().getByRole('button', { name: '确定' }).click()
-  await button('开始录屏').click()
+  await dialog().getByRole('button', { name: '开始录屏' }).click()
   await text('00:01').waitFor()
   assert.match(await read('commands'), /dev\.hitools\.device\.Record .* 480 2 15/)
   await button('停止录屏').click()
-  const video = panel.locator('video')
+  const video = videoPreview()
   await video.waitFor()
   await until(() => video.evaluate((v) => v.readyState >= 1 && v.videoWidth > 0))
-  await saveToOutput()
-  await button('保存 MP4').click()
-  await text('录屏已保存').waitFor()
-  assert.deepEqual(await readFile(file('output')), mp4)
-  await button('查看截图').click()
-  await panel.getByAltText('设备截图').waitFor()
-  await button('查看录屏').click()
+  await saveMovie()
+  assert.deepEqual(await readFile(file('output')), await readFile(file('movie.mp4')))
+  await closePreview()
+  await button('截图').click()
+  await dialog().getByAltText('设备截图').waitFor()
+  await closePreview()
+  await button('本地录屏').click()
   await video.waitFor()
-  await button('开始录屏').click()
+  await closePreview()
+  await startMovie()
   await button('停止录屏').waitFor()
   await tab('布局')
-  assert.equal(await button('开始录屏').count(), 0)
-  await tab('屏幕')
+  assert.equal(await button('录屏').count(), 0)
+  await tab('概览')
+  await button('本地录屏').click()
   await video.waitFor()
-  await button('开始录屏').click()
+  await closePreview()
+  await startMovie()
   await dialog().getByRole('button', { name: '取消' }).click()
-  await video.waitFor()
   assert.equal((await read('commands')).match(/dev\.hitools\.device\.Record /g)?.length, 2)
 })
-test('screen recording rejects invalid settings and incomplete transfers without replacing the screenshot', async () => {
+test('screen recording rejects invalid settings and incomplete transfers without blocking screenshots', async () => {
   await captureFixture()
   await assert.rejects(run('review', 'recordScreen', 'invalid', '{}'))
   await write('movie.mp4', 'bad')
-  await tab('屏幕')
-  await panel.getByAltText('设备截图').waitFor()
-  await button('开始录屏').click()
+  await startMovie()
   await text('00:01').waitFor()
   await button('停止录屏').click()
   await panel.getByText(/录屏文件不完整/).waitFor()
-  assert.equal(await panel.locator('video').count(), 0)
-  await panel.getByAltText('设备截图').waitFor()
-  await button('开始录屏').waitFor()
+  assert.ok(await button('本地录屏').isDisabled())
+  await button('截图').click()
+  await dialog().getByAltText('设备截图').waitFor()
+  await closePreview()
 })
 async function prepareMovie() {
   await captureFixture()
   const movie = Buffer.from(await testVideo('video/mp4;codecs=avc1.42E01E'))
   await write('movie.mp4', movie)
-  await tab('屏幕')
-  await panel.getByAltText('设备截图').waitFor()
   return movie
 }
 async function takeMovie() {
-  await button('开始录屏').click()
+  await startMovie()
   await button('停止录屏').click()
-  await button('开始录屏').waitFor()
-  return panel.locator('video').getAttribute('src')
+  const url = await videoPreview().getAttribute('src')
+  await closePreview()
+  return url
 }
 test('screen recording remains playable and exportable after switching devices and a failed scan', async () => {
   const bytes = await prepareMovie()
@@ -1047,12 +1122,26 @@ test('screen recording remains playable and exportable after switching devices a
   await until(async () => (await readdir(dir)).includes('output'))
   assert.deepEqual(await readFile(file('output')), bytes)
 })
+test('screen recording can be removed from the overview library after disconnect', async () => {
+  await prepareMovie()
+  const url = await takeMovie()
+  await write('scan-error')
+  await assert.rejects(run('', 'devices'))
+  const library = page.getByRole('button', { name: '本地录屏' })
+  await library.click()
+  assert.equal(await videoPreview().getAttribute('src'), url)
+  await dialog().getByRole('button', { name: '移除' }).click()
+  await dialog().getByRole('button', { name: '确认移除' }).click()
+  await dialog().waitFor({ state: 'hidden' })
+  assert.ok(await library.isDisabled())
+  assert.deepEqual(await run('', 'recordings'), [])
+})
 test('screen recording survives a post-transfer identity probe failure as a local copy', async () => {
   const bytes = await prepareMovie()
   await write('fail-final')
-  await button('开始录屏').click()
+  await startMovie()
   await button('停止录屏').click()
-  await button('开始录屏').waitFor()
+  await button('录屏').waitFor()
   await until(async () => (await readdir(dir)).includes('probe-error'))
   await page.getByRole('button', { name: '本地录屏' }).click()
   await dialog()
@@ -1076,17 +1165,16 @@ for (const scenario of ['late-ready', 'truncated', 'missing-track']) {
       corrupted.write('soun', track)
       await write('movie.mp4', corrupted)
     }
-    await button('开始录屏').click()
+    await startMovie()
     await dialog().getByRole('button', { name: '确定' }).click()
     if (scenario === 'late-ready') {
       await until(async () => (await readdir(dir)).includes('pending'))
       await button('取消录屏').click()
     } else await button('停止录屏').click()
-    await button('开始录屏').waitFor()
-    assert.equal(await panel.locator('video').getAttribute('src'), url)
-    await saveToOutput()
-    await button('保存 MP4').click()
-    await text('录屏已保存').waitFor()
+    await button('录屏').waitFor()
+    await button('本地录屏').click()
+    assert.equal(await videoPreview().getAttribute('src'), url)
+    await saveMovie()
     assert.deepEqual(await readFile(file('output')), movie)
   })
 }
@@ -1102,9 +1190,9 @@ test('screen recording reports failed touch restoration without losing the video
 test('screen recording recovers a complete file when adb exits with a late error', async () => {
   const data = await prepareMovie()
   await write('late-exit')
-  await button('开始录屏').click()
+  await startMovie()
   await button('停止录屏').click()
-  await button('开始录屏').waitFor()
+  await button('录屏').waitFor()
   const [local] = await run('', 'recordings')
   assert.ok(local?.unverified)
   await saveToOutput()
@@ -1128,19 +1216,19 @@ test('screen recording keeps undecodable candidates separate from the next good 
   assert.ok(count > 0)
   await write('movie.mp4', corrupt)
   async function replace() {
-    await button('开始录屏').click()
+    await startMovie()
     await dialog().getByRole('button', { name: '确定' }).click()
     await button('停止录屏').click()
-    await button('开始录屏').waitFor({ timeout: 12000 })
+    await button('录屏').waitFor({ timeout: 12000 })
   }
   await replace()
-  assert.equal(await panel.locator('video').getAttribute('src'), original)
+  await button('本地录屏').click()
+  assert.equal(await videoPreview().getAttribute('src'), original)
+  await closePreview()
   await write('movie.mp4', movie)
   await replace()
-  assert.notEqual(await panel.locator('video').getAttribute('src'), original)
-  await saveToOutput()
-  await button('保存 MP4').click()
-  await text('录屏已保存').waitFor()
+  assert.notEqual(await videoPreview().getAttribute('src'), original)
+  await saveMovie()
   assert.deepEqual(await readFile(file('output')), movie)
 })
 test('screen recording blocks accidental window close and survives a disconnect in the save dialog', async () => {
@@ -1169,7 +1257,8 @@ test('screen recording blocks accidental window close and survives a disconnect 
         globalThis.finishPicker = () => resolve({ filePath, canceled: false })
       })
   }, file('output'))
-  await button('保存 MP4').click()
+  await button('本地录屏').click()
+  await dialog().getByRole('button', { name: '保存 MP4' }).click()
   await until(() => app.evaluate(() => !!globalThis.finishPicker))
   try {
     await write('scan-error')
@@ -1186,7 +1275,7 @@ test('screen recording blocks accidental window close and survives a disconnect 
 })
 test('screen capture copies PNG, exports rotated pixels, resets and recaptures', async () => {
   await captureFixture()
-  await tab('屏幕')
+  await button('截图').click()
   await panel.getByAltText('设备截图').waitFor()
   await button('1:1').click()
   await button('向右旋转').click()
@@ -1223,6 +1312,10 @@ test('screen capture copies PNG, exports rotated pixels, resets and recaptures',
   }
   await button('重新截图').click()
   await until(async () => (await read('commands')).match(/exec-out screencap/g)?.length === 2)
+  await closePreview()
+  await button('截图').click()
+  await dialog().getByAltText('设备截图').waitFor()
+  assert.equal((await read('commands')).match(/exec-out screencap/g)?.length, 3)
 })
 test('terminal palette, context menu and session close work on the selected terminal', async () => {
   await tab('终端')

@@ -3,8 +3,8 @@ import { ScreenShare, Settings, Smartphone, Wifi, Unplug } from 'lucide-react'
 import type { Device, PackageResult } from '../../../../shared/adb'
 import { useApp } from '../../store'
 import { FlatDialog } from '../../components/FlatDialog'
-import { LocalRecordings, useRecordings } from './LocalRecordings'
-import { CurrentRecording, Target, bridge, reason } from './common'
+import { LocalRecordings, RecordingsButton, useRecordings } from './LocalRecordings'
+import { Target, bridge, reason } from './common'
 import { Overview, HostButtons, type OverviewControls } from './Overview'
 import { Files } from './Files'
 import { Applications } from './Applications'
@@ -12,7 +12,7 @@ import { PackageReports } from './usePackages'
 import { AdbSettings } from './AdbSettings'
 import { Processes } from './Processes'
 import { Performance } from './Performance'
-import { Screen, Layout } from './Screen'
+import { Layout } from './Screen'
 import { Shell } from './Streams'
 import { Logs } from './Logs'
 import './streams.scss'
@@ -27,7 +27,6 @@ const pages = {
   性能: Performance,
   终端: Shell,
   布局: Layout,
-  屏幕: Screen,
   投屏: null,
   日志: Logs
 }
@@ -270,24 +269,24 @@ export default function Adb() {
           <button onClick={library.clearWarning}>关闭</button>
         </div>
       )}
-      {visible && tab === '屏幕' && <LocalRecordings clips={library.other} />}
+      {visible && library.selected && <LocalRecordings library={library} />}
       {online ? (
-        <CurrentRecording.Provider value={library.current}>
-          <PackageReports.Provider value={receiveReport}>
-            <Panels
-              key={JSON.stringify([path, serial, device.sessionId])}
-              serial={serial}
-              sessionId={device.sessionId}
-              tab={tab}
-              visible={visible}
-              controls={{ busy, action }}
-            />
-          </PackageReports.Provider>
-        </CurrentRecording.Provider>
+        <PackageReports.Provider value={receiveReport}>
+          <Panels
+            key={JSON.stringify([path, serial, device.sessionId])}
+            serial={serial}
+            sessionId={device.sessionId}
+            tab={tab}
+            visible={visible}
+            controls={{ busy, action, library }}
+          />
+        </PackageReports.Provider>
       ) : (
         <>
           <div className="adb-bar overview-tools">
             <HostButtons busy={busy} action={action} />
+            <i />
+            <RecordingsButton library={library} />
           </div>
           <div className="adb-empty">
             <Smartphone size={42} />

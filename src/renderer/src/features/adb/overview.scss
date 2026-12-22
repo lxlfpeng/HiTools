@@ -2,6 +2,11 @@
   padding: 4px 7px;
   min-height: 32px;
   gap: 4px;
+  > i {
+    height: 18px;
+    border-left: 1px solid var(--sep);
+    margin-inline: 4px;
+  }
   button {
     height: 24px;
     min-width: 24px;

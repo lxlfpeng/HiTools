@@ -203,7 +203,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     const result = dialog.showMessageBoxSync(win, {
       type: 'warning',
       message: '放弃录屏并关闭窗口？',
-      detail: '正在录制和尚未保存的视频将丢失。可以取消关闭，先到屏幕页面保存。',
+      detail: '正在录制和尚未保存的视频将丢失。可以取消关闭，先到「概览 → 本地录屏」中保存。',
       buttons: ['取消', '放弃并关闭'],
       defaultId: 0,
       cancelId: 0
@@ -979,6 +979,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
             'deviceInfo',
             'screenshot',
             'wirelessMode',
+            'restartAdb',
             'refreshManager',
             'selectDevice'
           ].includes(action)

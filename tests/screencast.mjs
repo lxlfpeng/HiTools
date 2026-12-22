@@ -439,7 +439,7 @@ try {
       dialog.showSaveDialog = async () => ({ canceled: true })
     })
     await page.getByTitle('停止录屏').click()
-    await page.getByText('带声音录屏已保留在「屏幕」页').waitFor({ timeout: 5000 })
+    await page.getByText('带声音录屏已保留在「概览 → 本地录屏」').waitFor({ timeout: 5000 })
     const retained = await page.evaluate(() => window.desktop.adb.run('', 'recordings'))
     assert.equal(retained.length, 3)
     assert.ok(retained[2].audio && !retained[2].saved)

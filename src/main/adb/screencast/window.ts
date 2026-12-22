@@ -276,8 +276,11 @@ export function castWindows(dex: string, notifyLibrary: () => void) {
         notifyLibrary()
         if (closed || win.isDestroyed()) return ''
         const savedFile = await saveRecording(win, serial, clip.url)
-        if (reason) return reason + (savedFile ? ' · 已保存部分录屏' : ' · 部分录屏已保留在「屏幕」页')
-        return (withAudio ? '带声音录屏' : '无声录屏') + (savedFile ? '已保存' : '已保留在「屏幕」页')
+        if (reason)
+          return reason + (savedFile ? ' · 已保存部分录屏' : ' · 部分录屏已保留在「概览 → 本地录屏」')
+        return (
+          (withAudio ? '带声音录屏' : '无声录屏') + (savedFile ? '已保存' : '已保留在「概览 → 本地录屏」')
+        )
       } finally {
         recording = undefined
         notifyLibrary()

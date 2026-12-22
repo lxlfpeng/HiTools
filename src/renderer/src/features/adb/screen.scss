@@ -197,84 +197,34 @@
   }
 }
 
-.adb .device-capture {
-  .screen-tools {
-    button.capture-action {
-      width: auto;
-      padding: 0 7px;
-      gap: 5px;
-    }
-    .record-dot,
-    .stop-record {
-      color: #da3847;
-      [data-theme='dark'] & {
-        color: #ff7178;
-      }
-    }
-    .capture-action .record-dot,
-    .stop-record svg {
-      width: 12px;
-      height: 12px;
-    }
-    .screen-switch {
-      display: flex;
-      gap: 3px;
-      flex: none;
-    }
-    .screen-meta {
-      margin: 0 5px;
-      color: var(--hint);
+.adb .screenshot-preview {
+  height: min(72vh, 760px);
+  display: flex;
+  .screen-meta {
+    margin-inline: 5px;
+    color: var(--hint);
+  }
+}
+
+.adb .overview-tools {
+  .record-dot,
+  .stop-record {
+    color: #da3847;
+    [data-theme='dark'] & {
+      color: #ff7178;
     }
   }
-  .movie-view {
-    background: #151719;
-    video {
-      display: block;
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
-    }
+  button .record-dot,
+  .stop-record svg {
+    width: 12px;
+    height: 12px;
   }
-  .record-progress {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
-    background: var(--subtle);
-    .record-indicator {
-      padding: 16px;
-      border-radius: 50%;
-      background: #ea455318;
-      color: #ea4553;
-      line-height: 0;
-    }
-    strong {
-      font-size: 15px;
-      font-weight: 500;
-    }
-    .in-progress::before {
-      content: '';
-      display: inline-block;
-      vertical-align: 2px;
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #ea4553;
-      margin-right: 7px;
-    }
-    time {
-      font:
-        32px Menlo,
-        monospace;
-      font-variant-numeric: tabular-nums;
-    }
-    span {
-      font-size: 12px;
-      color: var(--hint);
-    }
+  time {
+    font-variant-numeric: tabular-nums;
   }
+}
+
+.adb {
   .record-settings {
     display: grid;
     gap: 12px;

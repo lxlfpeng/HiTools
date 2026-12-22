@@ -7,10 +7,20 @@ interface Props {
   onCancel: () => void
   onOk?: () => void
   okDisabled?: boolean
+  okLabel?: string
   width?: number
   alert?: boolean
 }
-export function FlatDialog({ title, children, onCancel, onOk, okDisabled, width = 380, alert }: Props) {
+export function FlatDialog({
+  title,
+  children,
+  onCancel,
+  onOk,
+  okDisabled,
+  okLabel = '确定',
+  width = 380,
+  alert
+}: Props) {
   const ref = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
     const dialog = ref.current!
@@ -43,7 +53,7 @@ export function FlatDialog({ title, children, onCancel, onOk, okDisabled, width 
       {(alert || onOk) && (
         <div className="flat-buttons">
           <button className="flat-ok" disabled={okDisabled} onClick={onOk ?? onCancel}>
-            确定
+            {okLabel}
           </button>
           {onOk && <button onClick={onCancel}>取消</button>}
         </div>

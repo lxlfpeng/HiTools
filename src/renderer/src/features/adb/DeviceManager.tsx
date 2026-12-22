@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import Grid from 'luna-data-grid/react'
 import Split, { LunaSplitPaneItem as Pane } from 'luna-split-pane/react'
 import ImageViewer from 'luna-image-viewer/react'
-import { RefreshCw, Trash2, Unplug, Wifi } from 'lucide-react'
+import { Power, RefreshCw, Trash2, Unplug, Wifi } from 'lucide-react'
 import type { Device, DeviceInfo } from '../../../../shared/adb'
 import { FlatDialog } from '../../components/FlatDialog'
 import { bridge, Filter, matches, reason, useAdbTheme } from './common'
@@ -52,25 +52,30 @@ function useDevices() {
   const [history, save] = useState(savedDevices)
   const [info, setInfo] = useState(new Map<string, DeviceInfo>())
   const [error, fail] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [scan, setScan] = useState<'loading' | 'manual' | 'refreshed' | 'idle'>('loading')
   const [revision, update] = useState(0)
-  function refresh() {
-    setLoading(true)
+  function refresh(mode: 'loading' | 'manual' = 'loading') {
+    setScan(mode)
     update((n) => n + 1)
     bridge.run('', 'refreshManager').catch((e) => {
       fail(reason(e))
-      setLoading(false)
+      setScan('idle')
     })
   }
   useEffect(() => {
     const off = bridge.onDevices(({ devices, error }) => {
       fail(error || '')
-      setLoading(false)
+      setScan((previous) => (!error && previous === 'manual' ? 'refreshed' : 'idle'))
       setOnline((old) => (JSON.stringify(old) === JSON.stringify(devices) ? old : devices))
     })
     refresh()
     return off
   }, [])
+  useEffect(() => {
+    if (scan !== 'refreshed') return
+    const timer = window.setTimeout(() => setScan('idle'), 2000)
+    return () => window.clearTimeout(timer)
+  }, [scan])
   useEffect(() => {
     let closed = false
     hide((old) => old.filter((id) => online.some((d) => d.serial === id && d.state === 'offline')))
@@ -119,7 +124,8 @@ function useDevices() {
   )
   return {
     rows,
-    loading,
+    loading: scan === 'loading' || scan === 'manual',
+    refreshed: scan === 'refreshed',
     error,
     refresh,
     remove: (serial: string) => {
@@ -248,7 +254,7 @@ function Pair({
 
 export function DeviceManager() {
   const theme = useAdbTheme()
-  const { rows, loading, refresh, remove, error } = useDevices()
+  const { rows, loading, refreshed, refresh, remove, error } = useDevices()
   const [host, setHost] = useState('')
   const [port, setPort] = useState('')
   const [pair, show] = useState(false)
@@ -287,6 +293,7 @@ export function DeviceManager() {
       (d) => d.state === 'device' && remote(d.serial) && d.hardware && d.hardware === device?.hardware
     )
   const saved = !!device && wireless && device.state === 'offline'
+  const status = busy ? '正在执行…' : [notice, error].filter(Boolean).join(' · ')
   function choose(id: string) {
     select(id)
     tell('')
@@ -297,17 +304,20 @@ export function DeviceManager() {
       setPort(address[2])
     }
   }
-  async function run(action: 'connect' | 'disconnect' | 'wirelessMode' | 'selectDevice', id = selected) {
+  async function run(
+    action: 'connect' | 'disconnect' | 'wirelessMode' | 'selectDevice' | 'restartAdb',
+    id = selected
+  ) {
     if (busy) return
     pending(true)
     tell('')
     try {
       const result = await bridge.run(
-        action === 'connect' ? '' : id,
+        action === 'connect' || action === 'restartAdb' ? '' : id,
         action,
         action === 'connect' ? host.trim() + ':' + (port || '5555') : ''
       )
-      if (action === 'selectDevice') return
+      if (action === 'selectDevice' || (action === 'restartAdb' && !result)) return
       if (action === 'wirelessMode' && result) {
         setHost(result.split(':')[0])
         setPort('5555')
@@ -355,6 +365,17 @@ export function DeviceManager() {
             <button className="manager-text" type="button" disabled={busy} onClick={() => show(true)}>
               配对
             </button>
+            <i />
+            <button
+              className="manager-text"
+              type="button"
+              title="重启 ADB 服务"
+              disabled={busy}
+              onClick={() => run('restartAdb')}
+            >
+              <Power aria-hidden="true" />
+              重启 ADB
+            </button>
             <span className="spacer" />
             <button
               type="button"
@@ -391,7 +412,7 @@ export function DeviceManager() {
               disabled={busy || loading}
               onClick={() => {
                 tell('')
-                refresh()
+                refresh('manual')
                 recapture((n) => n + 1)
               }}
             >
@@ -440,7 +461,7 @@ export function DeviceManager() {
             </Split>
           </div>
           <div className="manager-status" role="status">
-            {error || notice || (busy ? '正在执行…' : '单击预览屏幕，双击在线设备切换到主窗口')}
+            {status || (refreshed ? '已刷新' : '单击预览屏幕，双击在线设备切换到主窗口')}
           </div>
           {pair && (
             <Pair
