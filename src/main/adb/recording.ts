@@ -2,7 +2,8 @@ import { command } from './recordCommand'
 import { app, dialog, type BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream, unlinkSync } from 'node:fs'
-import { unlink } from 'node:fs/promises'
+import type { castCapture } from './screencast/capture'
+import { unlink, open, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { atomicWrite } from '../atomic'
@@ -20,6 +21,83 @@ export function recordingInProgress() {
 export function stopRecording(serial?: string, id?: string, cancel = false) {
   for (const [device, job] of active) {
     if ((serial === undefined || device === serial) && (id === undefined || job.id === id)) job.stop(cancel)
+  }
+}
+
+function checkCapacity(serial: string) {
+  if (active.has(serial)) throw Error('此设备已在录屏')
+  if (recordings().length + active.size >= 12) throw Error('请先保存并移除部分本地录屏')
+}
+
+export async function recordCast(
+  win: BrowserWindow,
+  adb: Adb,
+  serial: string,
+  id: string,
+  start: ReturnType<typeof castCapture>['start'],
+  withAudio: boolean,
+  sessionId?: number
+) {
+  checkCapacity(serial)
+  const local = join(app.getPath('temp'), 'hitools-' + randomUUID() + '.mp4')
+  let job: ReturnType<typeof start> | undefined
+  let stopped = false,
+    cancelled = false,
+    retained = false
+  active.set(serial, {
+    id,
+    stop(cancel = false) {
+      stopped = true
+      cancelled ||= cancel
+      job?.stop(cancel)
+    }
+  })
+  function discardPartial() {
+    try {
+      unlinkSync(local)
+    } catch {
+      /* Already removed. */
+    }
+  }
+  app.once('will-quit', discardPartial)
+  try {
+    const file = await open(local, 'wx', 0o600)
+    let result: Awaited<ReturnType<typeof start>['done']>
+    try {
+      if (stopped) throw Error('已取消录屏')
+      job = start(
+        file,
+        () => {
+          if (!win.isDestroyed())
+            win.webContents.send('adb:recording', { id, state: 'recording', touchesUnavailable: false })
+        },
+        withAudio
+      )
+      result = await job.done
+    } finally {
+      await file.close()
+    }
+    const { width, height, reason } = result
+    const { size } = await stat(local)
+    await validateRecording(local, size, withAudio)
+    if (cancelled) throw Error('已取消录屏')
+    const unverified = !adb.isCurrent()
+    const clip = retainRecording(local, {
+      width,
+      height,
+      size,
+      serial,
+      sessionId: unverified ? undefined : sessionId,
+      unverified,
+      audio: withAudio,
+      warning: reason || undefined
+    })
+    retained = true
+    return { clip, reason }
+  } finally {
+    active.delete(serial)
+    app.off('will-quit', discardPartial)
+    if (!retained) await unlink(local).catch(() => {})
   }
 }
 
@@ -43,8 +121,7 @@ export async function recordScreen(
     typeof options.touches !== 'boolean'
   )
     throw Error('录屏参数无效')
-  if (active.has(serial)) throw Error('此设备已在录屏')
-  if (recordings().length + active.size >= 12) throw Error('请先保存并移除部分本地录屏')
+  checkCapacity(serial)
   let stopped = false,
     cancelled = false
   let stream: ReturnType<Adb['streamFile']> | undefined

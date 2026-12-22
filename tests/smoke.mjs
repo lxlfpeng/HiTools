@@ -237,7 +237,7 @@ try {
   )
   await again.getByRole('navigation').getByRole('button', { name: 'ADB 管理', exact: true }).click()
   await again.getByRole('tab', { name: '概览', selected: true }).waitFor()
-  assert.equal(await again.locator('.adb [role=tab]').count(), 9)
+  assert.equal(await again.locator('.adb [role=tab]').count(), 10)
   await again.getByTitle('设置', { exact: true }).click()
   await again.getByRole('switch', { name: '记录最近使用的工具' }).click()
   await again.keyboard.press('Escape')

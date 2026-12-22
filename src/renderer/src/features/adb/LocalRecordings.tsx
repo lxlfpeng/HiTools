@@ -86,11 +86,12 @@ export function LocalRecordings({ clips }: { clips: Recording[] }) {
             >
               {clips.map((c, i) => (
                 <option key={c.url} value={c.url}>
-                  {i + 1}. {c.serial} · {c.width}×{c.height} · {bytes(c.size)} ·{' '}
+                  {i + 1}. {c.serial} · {c.width}×{c.height} · {bytes(c.size)} · {c.audio ? '有声 · ' : ''}
                   {c.saved ? '已保存' : '未保存'}
                 </option>
               ))}
             </select>
+            {clip.warning && <span role="alert">{clip.warning}</span>}
             {clip.unverified && (
               <span role="alert">录制结束时未能确认设备身份，请核对视频内容后再保存。</span>
             )}

@@ -6,7 +6,9 @@ import './styles/base.scss'
 import './styles/flat.scss'
 
 const root = createRoot(document.getElementById('root')!)
-if (location.hash === '#devices') {
+if (location.hash === '#cast') {
+  void import('./features/adb/screencast/Screencast').then(({ Screencast }) => root.render(<Screencast />))
+} else if (location.hash === '#devices') {
   document.title = '设备管理器'
   window.desktop.adb.onManagerTheme((theme) => useApp.setState((s) => ({ prefs: { ...s.prefs, theme } })))
   void import('./features/adb/DeviceManager').then(({ DeviceManager }) => root.render(<DeviceManager />))

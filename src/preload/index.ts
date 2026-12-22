@@ -5,8 +5,36 @@ const blocked = () =>
   Array.from(document.querySelectorAll('dialog[open], [role=dialog], .flat-overlay')).some(
     (el) => el.getClientRects().length
   )
+// MessagePort is transferred directly between isolated worlds, never proxied through contextBridge.
+function channel(action: string, scope?: string) {
+  return 'cast:' + action + (scope ? ':' + scope : '')
+}
+window.addEventListener('message', (e) => {
+  if (e.source === window && e.data?.kind === 'cast:connect' && e.ports.length === 1)
+    ipcRenderer.postMessage(channel('connect', e.data.scope), e.data.settings, [e.ports[0]])
+})
 const desktop: Desktop = {
   adb: {
+    castInspect: (kind, scope) => ipcRenderer.invoke(channel('inspect', scope), kind),
+    castSettings: (scope) => ipcRenderer.invoke(channel('settings', scope)),
+    castPin: (pinned) => ipcRenderer.invoke('cast:pin', pinned),
+    castInstall: (files, scope) =>
+      ipcRenderer.invoke(
+        channel('install', scope),
+        files.map((file) => webUtils.getPathForFile(file))
+      ),
+    onCastInstalled(receive) {
+      const listener = (_: Electron.IpcRendererEvent, serial: string) => receive(serial)
+      ipcRenderer.on('adb:cast-installed', listener)
+      return () => ipcRenderer.removeListener('adb:cast-installed', listener)
+    },
+    castMedia: (action, data, scope) => ipcRenderer.invoke(channel('media', scope), action, data),
+    castWindow: (action, scope) => ipcRenderer.send(channel('window', scope), action),
+    onCastFullscreen(receive) {
+      const listener = (_: Electron.IpcRendererEvent, full: boolean) => receive(full)
+      ipcRenderer.on('cast:full', listener)
+      return () => ipcRenderer.removeListener('cast:full', listener)
+    },
     onManagerTheme(receive) {
       const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)
       ipcRenderer.on('adb:manager-theme', listener)

@@ -194,7 +194,10 @@ export function ScreenWorkspace({
   }
   const movie = video && clip
   const locked = busy || reading || !!phase
-  const warning = error || (!phase && !movie && !device.message && !device.error && screenshotError)
+  const warning =
+    error ||
+    (!phase && movie && movie.warning) ||
+    (!phase && !movie && !device.message && !device.error && screenshotError)
   const finishing = phase === 'stopping' || phase === 'receiving'
   return (
     <>
@@ -266,7 +269,13 @@ export function ScreenWorkspace({
               </div>
             )}
             <span className="screen-meta">
-              {movie ? movie.width + '×' + movie.height + ' MP4 ' + bytes(movie.size) : details}
+              {movie
+                ? movie.width +
+                  '×' +
+                  movie.height +
+                  (movie.audio ? ' 有声 MP4 ' : ' MP4 ') +
+                  bytes(movie.size)
+                : details}
             </span>
           </>
         )}

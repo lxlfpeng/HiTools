@@ -17,3 +17,7 @@ linux:
 extraResources:
   - build/apps.dex
   - scripts/android/LICENSE
+  - build/scrcpy-server.jar
+  - build/scrcpy-LICENSE
+  - build/tango-LICENSE
+  - build/mediabunny-LICENSE

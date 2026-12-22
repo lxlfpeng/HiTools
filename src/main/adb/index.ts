@@ -14,11 +14,21 @@ import {
 import { applyPackageAction, clearCachedUsage, runPackageBatch } from './packageActions'
 import { packageService } from './apps'
 import { recordScreen, stopRecording, saveRecording, recordingInProgress } from './recording'
-import { closeMedia, installMedia, mediaUrl, recordings, savingRecording, replaceRecording } from './media'
+import {
+  savePng,
+  closeMedia,
+  installMedia,
+  mediaUrl,
+  recordings,
+  savingRecording,
+  replaceRecording
+} from './media'
 import { cliStream, deviceShell, verifiedStream, type Stream } from './streams'
+import { stableCastIdentity } from '../../shared/screencast'
+import { installApks } from './install'
+import { castWindows } from './screencast/window'
 import { createDeviceManager, deviceInfo, wirelessMode } from './deviceManager'
 import { openAdbCli, rootMode } from './overview'
-import { atomicWrite } from '../atomic'
 import {
   child,
   devices,
@@ -30,7 +40,7 @@ import {
   remotePath,
   topCommand
 } from './protocol'
-import { client, defaultAdb, isPng, run } from './client'
+import { client, defaultAdb, deviceAt, isPng, run } from './client'
 import type {
   AdbAction,
   AdbResults,
@@ -60,6 +70,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
   let scanGeneration = 0
   let serverGeneration = 0
   let sessionId = 0
+  let embeddedRequest = 0
   const states = new Map<
     string,
     Device & { hardware?: string; packageRevision?: number; clearedUsage?: Set<string> }
@@ -76,8 +87,12 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     const inventory = inventories.get(serial)
     return inventory?.user === user ? inventory.packages : undefined
   }
+  const casts = castWindows(dex, () =>
+    getWindow()?.webContents.send('adb:recording', { state: 'library', clips: recordings() })
+  )
   const streams = new Map<string, Stream & { serial: string }>()
   function forget(serial: string) {
+    casts.detach(serial)
     states.delete(serial)
     clearTransfers(serial)
     closePackages(serial)
@@ -112,6 +127,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     serverGeneration++
     scanGeneration++
     for (const serial of services.keys()) closePackages(serial)
+    casts.reset()
     states.clear()
     clearTransfers()
     stopRecording()
@@ -124,6 +140,35 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     reset()
     closeMedia(undefined, undefined, true)
   })
+  function canCloseOwner(win: BrowserWindow) {
+    if (savingRecording()) {
+      dialog.showMessageBoxSync(win, { message: '正在保存录屏，请稍后再关闭窗口。' })
+      return false
+    }
+    if (!recordingInProgress() && !recordings().some((clip) => !clip.saved)) return true
+    const result = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      message: '放弃录屏并关闭窗口？',
+      detail: '正在录制和尚未保存的视频将丢失。可以取消关闭，先到屏幕页面保存。',
+      buttons: ['取消', '放弃并关闭'],
+      defaultId: 0,
+      cancelId: 0
+    })
+    return result === 1
+  }
+  // Electron can start closing cast windows before the owner receives 'close'.
+  // A cancelled quit must leave their recording sessions running.
+  let approvedOwner: BrowserWindow | undefined
+  app.on('before-quit', (event) => {
+    const owner = getWindow()
+    if (!owner || owner.isDestroyed()) return
+    if (!canCloseOwner(owner)) return event.preventDefault()
+    approvedOwner = owner
+    // Do not reuse consent if another handler cancels this quit.
+    setImmediate(() => {
+      approvedOwner = undefined
+    })
+  })
   app.on('browser-window-created', (_, win) => {
     // Closing the auxiliary manager must not reset the main window's ADB sessions.
     const resetOwner = () => {
@@ -133,24 +178,16 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     }
     win.on('close', (event) => {
       if (win !== getWindow()) return
-      if (savingRecording()) {
-        event.preventDefault()
-        dialog.showMessageBoxSync(win, { message: '正在保存录屏，请稍后再关闭窗口。' })
+      if (approvedOwner === win) {
+        approvedOwner = undefined
         return
       }
-      if (!recordingInProgress() && !recordings().some((clip) => !clip.saved)) return
-      const result = dialog.showMessageBoxSync(win, {
-        type: 'warning',
-        message: '放弃录屏并关闭窗口？',
-        detail: '正在录制和尚未保存的视频将丢失。可以取消关闭，先到屏幕页面保存。',
-        buttons: ['取消', '放弃并关闭'],
-        defaultId: 0,
-        cancelId: 0
-      })
-      if (result !== 1) event.preventDefault()
+      if (!canCloseOwner(win)) event.preventDefault()
     })
     win.on('closed', () => {
       if (win !== getWindow()) return
+      // Prevent pending MP4 finalizers from publishing discarded clips after macOS reopens.
+      stopRecording(undefined, undefined, true)
       resetOwner()
       closeMedia(undefined, undefined, true)
     })
@@ -346,6 +383,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       if (!states.has(serial) || !/:\d+$|_adb-tls-connect\._tcp/.test(serial)) throw Error('请选择无线设备')
       if (states.get(serial)?.state === 'device') await target(serial).verifyTarget()
       const response = (await run(path, ['disconnect', serial])).toString().trim()
+      casts.close(serial)
       forget(serial)
       return response
     }
@@ -367,7 +405,43 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     if (action === 'stopRecording') return stopRecording(serial, arg, value === 'cancel')
     if (action === 'saveRecording') return saveRecording(win, serial, arg).finally(notifyLibrary)
     const session = states.get(serial)
-    const adb = target(serial, action === 'install')
+    const opening = action === 'openCast' || action === 'openEmbedded'
+    const adb = target(serial, action === 'install' || opening)
+    if (opening) {
+      if (!session || String(session.sessionId) !== arg) throw Error('设备连接已变化，请重新选择设备')
+      const requestId = action === 'openEmbedded' ? ++embeddedRequest : undefined
+      const hardware = await adb.verifyCastTarget()
+      if (requestId !== undefined && requestId !== embeddedRequest) throw Error('已切换投屏页面')
+      const generation = serverGeneration
+      // Only a verified hardware match may replace the original transport.
+      const resolve = async () => {
+        if (generation !== serverGeneration) throw Error('ADB 已切换')
+        let current = states.get(serial)
+        if (current?.state !== 'device') {
+          const live = await deviceAt(path, serial)
+          if (generation !== serverGeneration || live?.state !== 'device') throw Error('等待原设备重新连接')
+          if (states.get(serial) === current) {
+            current = { ...live, sessionId: ++sessionId }
+            states.set(serial, current)
+          } else current = states.get(serial)
+        }
+        if (current !== session && !stableCastIdentity(serial, hardware))
+          throw Error('无法核对原设备，请关闭投屏后重新选择')
+        const bound = target(serial, true)
+        if ((await bound.verifyCastTarget()) !== hardware) throw Error('设备身份不符，请重新选择设备')
+        return { adb: bound, sessionId: current?.sessionId }
+      }
+      if (!adb.isCurrent() || win.isDestroyed()) throw Error('设备连接已变化')
+      return casts.open(
+        win,
+        serial,
+        session.model,
+        hardware,
+        resolve,
+        action === 'openEmbedded',
+        session.sessionId
+      )
+    }
     if (action === 'recordScreen') {
       const clip = await recordScreen(win, adb, serial, dex, arg, value, session?.sessionId)
       if (win.isDestroyed()) closeMedia(clip.url)
@@ -547,39 +621,17 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
               filters: [{ name: 'APK', extensions: ['apk'] }]
             })
           ).filePaths
-        if (!files.length) return ''
-        if (!files.every((file) => /\.apk$/i.test(file))) throw Error('请选择 APK 文件')
-        const completed: string[] = []
-        const failures: string[] = []
-        for (const [i, file] of files.entries()) {
-          try {
-            await adb.checkUser(value)
-            if (win.isDestroyed()) throw Error('窗口已关闭')
-          } catch (e) {
-            failures.push(
-              '已中止剩余 ' + (files.length - i) + ' 项安装。' + (e instanceof Error ? e.message : String(e))
-            )
-            break
-          }
+        return installApks(adb, value, files, (name, index) => {
+          if (win.isDestroyed()) throw Error('窗口已关闭')
           win.webContents.send('adb:package-progress', {
             serial,
             user: value,
             operation: '安装',
-            name: basename(file),
-            index: i + 1,
+            name,
+            index,
             total: files.length
           })
-          try {
-            const result = await adb.text(['install', '-r', '--user', value, file], 180000)
-            if (!result.includes('Success')) throw Error(result || '安装失败')
-            completed.push(basename(file))
-          } catch (e) {
-            failures.push(basename(file) + ' ' + String(e))
-          }
-        }
-        const summary = '已安装 ' + completed.length + ' / ' + files.length + ' 个应用'
-        if (failures.length) return { summary, completed, failures }
-        return files.length === 1 ? '安装成功' : summary
+        })
       }
       case 'appUser':
         return adb.currentUser()
@@ -710,13 +762,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
           ])
           return '截图已复制'
         }
-        const pick = await dialog.showSaveDialog(win, {
-          defaultPath: 'HiTools-' + Date.now() + '.png',
-          filters: [{ name: 'PNG', extensions: ['png'] }]
-        })
-        if (pick.canceled) return ''
-        await atomicWrite(pick.filePath, (file) => file.writeFile(bytes))
-        return '截图已保存'
+        return savePng(win, bytes)
       }
       case 'clearLogs':
         if (!(await confirm('清空设备日志缓冲区？'))) return ''

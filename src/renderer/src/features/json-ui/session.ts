@@ -22,6 +22,8 @@ export function toggleSession(enabled: boolean) {
   }
 }
 export async function initializeSession() {
+  // Only the main window owns the JSON session. Auxiliary windows share this module.
+  window.addEventListener('beforeunload', saveOnExit)
   initial = await window.desktop.readSession()
   const legacy = localStorage.getItem(storageKey)
   if (!initial && legacy) {
@@ -30,10 +32,10 @@ export async function initializeSession() {
   } else if (initial && legacy) localStorage.removeItem(storageKey)
   useApp.setState({ restoreJson: !!initial })
 }
-window.addEventListener('beforeunload', (event) => {
+function saveOnExit(event: BeforeUnloadEvent) {
   const session = useApp.getState().restoreJson ? capture?.() : undefined
   if (!window.desktop.writeSession(session, true)) {
     event.preventDefault()
     event.returnValue = false
   }
-})
+}

@@ -24,7 +24,10 @@
     "format": "prettier --write src tests",
     "test:json": "npm run build && node --experimental-strip-types --expose-gc tests/jsonEndings.mjs && node tests/jsonEntity.mjs && node tests/jsonParity.mjs && node tests/jsonLarge.mjs",
     "test:json:large": "npm run build && node tests/jsonLarge.mjs",
-    "test:review": "npm run build && node tests/regressions.mjs"
+    "test:review": "npm run build && node tests/regressions.mjs",
+    "fetch:scrcpy": "node --experimental-strip-types scripts/scrcpy.mjs",
+    "test:screencast:soak": "npm run build && node tests/screencastSoak.mjs",
+    "test:screencast": "npm run build && node --test tests/screencastRegressions.mjs && node tests/screencast.mjs"
   },
   "devDependencies": {
     "@codemirror/commands": "^6.11.2",
@@ -45,6 +48,9 @@
     "@xterm/addon-unicode11": "^0.9.0",
     "@xterm/addon-webgl": "^0.19.0",
     "@xterm/xterm": "^6.0.0",
+    "@yume-chan/scrcpy": "2.3.0",
+    "@yume-chan/scrcpy-decoder-webcodecs": "2.5.3",
+    "@yume-chan/stream-extra": "2.6.1",
     "antd": "^6.7.0",
     "electron": "45.7.0",
     "electron-builder": "^26.18.0",
@@ -67,6 +73,7 @@
     "luna-split-pane": "^0.4.1",
     "luna-text-viewer": "^0.3.0",
     "luna-video-player": "^1.2.0",
+    "mediabunny": "1.66.8",
     "playwright-core": "^1.60.0",
     "prettier": "^3.10.3",
     "react": "^19.2.0",

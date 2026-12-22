@@ -2,7 +2,7 @@ import { open } from 'node:fs/promises'
 
 // Inspect the boxes emitted by MediaMuxer and fragmented MP4 writers. Skip
 // media payloads by offset, keeping memory and the number of reads bounded.
-export async function validateRecording(path: string, size: number) {
+export async function validateRecording(path: string, size: number, castAudio?: boolean) {
   const file = await open(path, 'r')
   const invalid = () => Error('录屏文件不完整，请重新录制')
   let remaining = 4096
@@ -38,26 +38,26 @@ export async function validateRecording(path: string, size: number) {
       mediaData.end - mediaData.start < 5
     )
       throw invalid()
-    // Both supported writers use video-only AVC with length-prefixed NAL units.
-    const first = await read(mediaData.start, 5)
-    const length = first.readUInt32BE()
-    if (!length || length > mediaData.end - mediaData.start - 4 || first[4] & 0x80 || !(first[4] & 31))
-      throw invalid()
+    // Only the standalone Android recorder guarantees a NAL at the start of mdat.
+    // The desktop muxer may reserve padding or begin with an AAC sample.
+    if (castAudio === undefined) {
+      const first = await read(mediaData.start, 5)
+      const length = first.readUInt32BE()
+      if (!length || length > mediaData.end - mediaData.start - 4 || first[4] & 0x80 || !(first[4] & 31))
+        throw invalid()
+    }
+    const handlers = new Set<string>()
     for (const track of await boxes(movie.start, movie.end)) {
       if (track.type !== 'trak') continue
       const media = (await boxes(track.start, track.end)).find((b) => b.type === 'mdia')
       if (!media) continue
       const items = await boxes(media.start, media.end)
       const handler = items.find((b) => b.type === 'hdlr')
-      if (
-        handler &&
-        handler.end - handler.start >= 12 &&
-        items.some((b) => b.type === 'minf') &&
-        (await read(handler.start + 8, 4)).toString('latin1') === 'vide'
-      )
-        return
+      if (handler && handler.end - handler.start >= 12 && items.some((b) => b.type === 'minf'))
+        handlers.add((await read(handler.start + 8, 4)).toString('latin1'))
     }
-    throw invalid()
+    if (!handlers.has('vide') || (castAudio !== undefined && handlers.has('soun') !== castAudio))
+      throw invalid()
   } finally {
     await file.close()
   }

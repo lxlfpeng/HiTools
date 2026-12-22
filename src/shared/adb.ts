@@ -83,6 +83,8 @@ export interface RecordSettings {
   touches: boolean
 }
 export interface Recording {
+  warning?: string
+  audio?: boolean
   serial: string
   sessionId?: number
   saved: boolean
@@ -104,6 +106,8 @@ export type RecordEvent =
 export interface AdbResults {
   devices: { path: string; devices: Device[] }
   openManager: void
+  openCast: void
+  openEmbedded: string
   refreshManager: void
   selectDevice: void
   deviceInfo: DeviceInfo
@@ -198,6 +202,21 @@ export interface PackageResult {
   failures: string[]
 }
 export interface AdbBridge {
+  castInspect: <K extends 'layout' | 'display' | 'sample'>(
+    kind: K,
+    scope?: string
+  ) => Promise<{ layout: string; display: Capture['display']; sample: Sample }[K]>
+  castSettings: (scope?: string) => Promise<import('./screencast').CastSettings & { pinned: boolean }>
+  castPin: (pinned: boolean) => Promise<boolean>
+  castInstall: (files: File[], scope?: string) => Promise<AdbResults['install']>
+  onCastInstalled: (receive: (serial: string) => void) => () => void
+  castMedia: (
+    action: 'png' | 'record' | 'stop' | 'loadActions' | 'saveActions',
+    data?: string,
+    scope?: string
+  ) => Promise<string>
+  castWindow: (action: 'full' | 'exit' | 'portrait' | 'landscape' | 'close', scope?: string) => void
+  onCastFullscreen: (receive: (full: boolean) => void) => () => void
   onManagerTheme: (receive: (theme: import('./settings').Theme) => void) => () => void
   onManager: (receive: (event: ManagerEvent) => void) => () => void
   onDevices: (receive: (list: DeviceList) => void) => () => void

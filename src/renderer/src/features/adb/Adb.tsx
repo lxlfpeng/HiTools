@@ -1,5 +1,5 @@
-import { useEffect, useState, useRef } from 'react'
-import { Settings, Smartphone, Wifi, Unplug } from 'lucide-react'
+import { lazy, Suspense, useEffect, useState, useRef } from 'react'
+import { ScreenShare, Settings, Smartphone, Wifi, Unplug } from 'lucide-react'
 import type { Device, PackageResult } from '../../../../shared/adb'
 import { useApp } from '../../store'
 import { FlatDialog } from '../../components/FlatDialog'
@@ -17,6 +17,7 @@ import { Logs } from './Logs'
 import './streams.scss'
 import './adb.scss'
 
+const Embedded = lazy(() => import('./screencast/Screencast').then((m) => ({ default: m.Embedded })))
 const pages = {
   概览: Overview,
   文件: Files,
@@ -26,6 +27,7 @@ const pages = {
   终端: Shell,
   布局: Layout,
   屏幕: Screen,
+  投屏: null,
   日志: Logs
 }
 type Page = keyof typeof pages
@@ -43,7 +45,8 @@ function state(d: Device) {
 export default function Adb() {
   const visible = useApp((s) => s.routes[s.cursor] === 'adb')
   const [managing, setManaging] = useState(false)
-  const [tab, setTab] = useState<Page>('概览')
+  const [selectedTab, setTab] = useState<Page>('概览')
+  const [embeddedId, bindEmbedded] = useState<number>()
   const [devices, setDevices] = useState<Device[]>([])
   const [serial, select] = useState('')
   const [path, setPath] = useState('')
@@ -57,6 +60,11 @@ export default function Adb() {
   const generation = useRef(0)
   const device = devices.find((d) => d.serial === serial)
   const online = device?.state === 'device'
+  // A new transport needs a fresh selection before it can take over the embedded player.
+  const tab = selectedTab === '投屏' && (!online || device.sessionId !== embeddedId) ? '概览' : selectedTab
+  useEffect(() => {
+    if (tab !== selectedTab) setTab(tab)
+  }, [tab, selectedTab])
   const library = useRecordings(online ? device.sessionId : undefined)
   // Pending IPC calls outlive Panels on disconnect. Keep results tied to their original device.
   const [reports, setReports] = useState<BatchReport[]>([])
@@ -209,11 +217,30 @@ export default function Adb() {
         )}
         <div role="tablist" aria-label="ADB 管理">
           {(Object.keys(pages) as Page[]).map((name) => (
-            <button role="tab" aria-selected={tab === name} key={name} onClick={() => setTab(name)}>
+            <button
+              role="tab"
+              aria-selected={tab === name}
+              key={name}
+              onClick={() => {
+                if (name === '投屏') bindEmbedded(device?.sessionId)
+                setTab(name)
+              }}
+            >
               {name}
             </button>
           ))}
         </div>
+        <button
+          title="实时投屏"
+          aria-label="实时投屏"
+          disabled={!online || busy}
+          onClick={() => {
+            if (tab === '投屏') setTab('概览')
+            bridge.run(serial, 'openCast', String(device?.sessionId)).catch((e) => setInfo(reason(e)))
+          }}
+        >
+          <ScreenShare size={17} />
+        </button>
         <button title="ADB 设置" disabled={busy} onClick={() => show('settings')}>
           <Settings size={17} />
         </button>
@@ -256,6 +283,7 @@ export default function Adb() {
             <Panels
               key={JSON.stringify([path, serial, device.sessionId])}
               serial={serial}
+              sessionId={device.sessionId!}
               tab={tab}
               visible={visible}
               controls={{ busy, action }}
@@ -334,12 +362,14 @@ export default function Adb() {
 }
 
 function Panels({
+  sessionId,
   serial,
   tab,
   visible,
   controls
 }: {
   serial: string
+  sessionId: number
   tab: Page
   visible: boolean
   controls: OverviewControls
@@ -355,7 +385,18 @@ function Panels({
         return (
           <div role="tabpanel" aria-label={name} key={name} hidden={name !== tab}>
             <Target.Provider value={{ serial, active: visible && tab === name }}>
-              {View ? <View /> : <Overview {...controls} />}
+              {name === '投屏' ? (
+                visible &&
+                tab === name && (
+                  <Suspense fallback={null}>
+                    <Embedded serial={serial} sessionId={sessionId} />
+                  </Suspense>
+                )
+              ) : View ? (
+                <View />
+              ) : (
+                <Overview {...controls} />
+              )}
             </Target.Provider>
           </div>
         )

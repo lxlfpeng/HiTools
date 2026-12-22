@@ -15,6 +15,13 @@ export function usePackages(all: boolean, detailId?: string) {
   const owner = useRef<string | undefined | null>(undefined)
   const lastUser = useRef<string | undefined>(undefined)
   const [userChange, reloadUser] = useState(0)
+  useEffect(
+    () =>
+      bridge.onCastInstalled((device) => {
+        if (device === serial) invalidate()
+      }),
+    [serial]
+  )
   // Poll only the owner while visible. A profile change invalidates the selection and dialog.
   useEffect(() => {
     if (!active) return

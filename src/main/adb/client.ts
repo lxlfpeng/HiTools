@@ -74,7 +74,20 @@ export function client(
   const bin = async (a: string[], timeout?: number, input?: string) =>
     run(path, [...args(), ...a], timeout, input)
   const text = async (a: string[], timeout?: number) => (await bin(a, timeout)).toString().trim()
-  const shell = (cmd: string, timeout?: number) => text(['shell', '-T', cmd], timeout)
+  let legacyCast = false
+  const shellArgs = (cmd: string) => (legacyCast ? ['exec-out', cmd] : ['shell', '-T', cmd])
+  const shell = (cmd: string, timeout?: number) => text(shellArgs(cmd), timeout)
+  // Pre-shell-v2 devices reject -T before executing the command. Retry only the read-only ID
+  // probe, and only on the dedicated cast client. Other ADB operations rely on exit status.
+  async function verifyCastTarget() {
+    try {
+      return await verifyTarget()
+    } catch (e) {
+      if (!(e instanceof Error) || !e.message.includes('device only supports allocating a pty')) throw e
+      legacyCast = true
+      return verifyTarget()
+    }
+  }
   // A restarted ADB server can reassign a transport ID between two UI scans.
   async function liveDevice() {
     const live = await deviceAt(path, serial)
@@ -137,7 +150,7 @@ export function client(
   const fileShell = async (file: string, cmd: string) => shell(await fileCommand(file, cmd))
   const mutateFile = async (file: string, cmd: string) => mutationShell(await fileCommand(file, cmd))
   function streamFile(cmd: string) {
-    const proc = spawn(path, [...args(), 'shell', '-T', cmd], { windowsHide: true })
+    const proc = spawn(path, [...args(), ...shellArgs(cmd)], { windowsHide: true })
     let detail = ''
     proc.stderr.on('data', (data) => {
       if (detail.length < 500) detail += data
@@ -292,17 +305,18 @@ export function client(
     throw Error('未获取到组件树，请解锁设备并确认当前页面后重试。')
   }
 
+  const displaySize = () =>
+    shell(
+      "dumpsys window displays | grep -E 'Display: mDisplayId=|cur=[0-9]+x|^[[:space:]]*mRotation='",
+      2000
+    )
+      .then(displayGeometry)
+      .catch(() => undefined)
+
   async function capture(checkDisplay = false) {
     const [png, display] = await Promise.all([
       bin(['exec-out', 'screencap', '-p']),
-      checkDisplay
-        ? shell(
-            "dumpsys window displays | grep -E 'Display: mDisplayId=|cur=[0-9]+x|^[[:space:]]*mRotation='",
-            2000
-          )
-            .then(displayGeometry)
-            .catch(() => undefined)
-        : undefined
+      checkDisplay ? displaySize() : undefined
     ])
     if (!isPng(png)) throw Error('无法截取设备屏幕')
     return { image: 'data:image/png;base64,' + png.toString('base64'), display }
@@ -354,10 +368,13 @@ export function client(
     checkUser,
     hardwareSerial,
     verifyTarget,
+    verifyCastTarget,
+    supportsStdin: () => !legacyCast,
     rootUid,
     packageShell,
     basicApps,
     sample: () => readPerformance(shell),
+    displaySize,
     layout,
     capture,
     preview,

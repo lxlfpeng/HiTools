@@ -1,5 +1,6 @@
 import type { Recording } from '../../shared/adb'
-import { protocol } from 'electron'
+import { protocol, dialog, type BrowserWindow } from 'electron'
+import { atomicWrite } from '../atomic'
 import { randomUUID } from 'node:crypto'
 import { createReadStream, unlinkSync } from 'node:fs'
 import { extname } from 'node:path'
@@ -204,4 +205,14 @@ export function installMedia(online: (serial: string) => boolean) {
     }
     return new Response(Readable.toWeb(proc.stdout) as ReadableStream<Uint8Array>, init)
   })
+}
+
+export async function savePng(win: BrowserWindow, bytes: Buffer) {
+  const pick = await dialog.showSaveDialog(win, {
+    defaultPath: 'HiTools-' + Date.now() + '.png',
+    filters: [{ name: 'PNG', extensions: ['png'] }]
+  })
+  if (pick.canceled) return ''
+  await atomicWrite(pick.filePath, (file) => file.writeFile(bytes))
+  return '截图已保存'
 }
