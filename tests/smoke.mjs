@@ -60,7 +60,22 @@ try {
   const group = side('JSON 工具')
   assert.equal(await group.getAttribute('aria-expanded'), 'true')
   assert.equal(await nav.getByRole('button', { expanded: true }).count(), 6)
-  assert.equal(await page.locator('.card').count(), 16)
+  assert.ok(await entry('颜色值转换').isVisible())
+  assert.ok(await entry('图片 EXIF 查看').isVisible())
+  assert.ok(await entry('图片压缩').isVisible())
+  assert.equal(await page.locator('.card').count(), 18)
+  const search = page.locator('#search')
+  for (const name of ['JSON 转实体', '正则表达式', '加解密']) {
+    assert.equal(await side(name).count(), 0)
+    assert.equal(await entry(name).count(), 0)
+    await search.fill(name)
+    await page.getByText('没有匹配的工具', { exact: true }).waitFor()
+    await search.press('Enter')
+    assert.ok(await search.isVisible())
+    await search.clear()
+  }
+  assert.ok(await entry('HTTP 接口测试').isVisible())
+  assert.ok(await entry('Markdown 管理器').isVisible())
   assert.ok(await entry('密码生成器').isVisible())
   assert.ok(await entry('应用统计').isVisible())
   assert.ok(await side('应用统计').isVisible())
@@ -141,14 +156,61 @@ try {
   await group.click()
   await entry('JSON 格式化').click()
   assert.equal(await side('JSON 格式化').getAttribute('aria-current'), 'page')
+  assert.equal(await editor.innerText(), jsonText)
   await group.click()
   await side('我的收藏').click()
   await entry('JSON 格式化').click()
   assert.equal(await group.getAttribute('aria-expanded'), 'true')
   await page.getByTitle('工具总览').click()
-  await entry('UUID').click()
-  await button('生成 UUID').click()
-  assert.match(await page.getByLabel('UUID v4').inputValue(), /^[0-9a-f]{8}-/)
+  await page.locator('#search').fill('HEX RGB')
+  await entry('颜色值转换').click()
+  const colorField = (name) => page.getByRole('textbox', { name, exact: true })
+  await colorField('HEX').fill('#3af0')
+  assert.equal(await colorField('Android ARGB').inputValue(), '#0033AAFF')
+  await colorField('RGB').fill('rgba(0, 255, 0, 0.5)')
+  assert.equal(await colorField('HEX').inputValue(), '#00FF0080')
+  await colorField('HSL').fill('hsl(240, 100%, 50%)')
+  assert.equal(await colorField('HSV').inputValue(), 'hsv(240, 100%, 100%)')
+  await colorField('HEX').fill('#xyz')
+  assert.equal(await colorField('HEX').getAttribute('aria-invalid'), 'true')
+  assert.equal(await colorField('RGB').inputValue(), 'rgb(0, 0, 255)')
+  await colorField('HEX').press('Escape')
+  assert.equal(await colorField('HEX').inputValue(), '#0000FF')
+  await page.getByRole('slider', { name: '不透明度' }).press('Home')
+  assert.equal(await colorField('Android ARGB').inputValue(), '#000000FF')
+  await side('工具总览').click()
+  await side('颜色值转换').click()
+  assert.equal(await colorField('HEX').inputValue(), '#0000FF00')
+  await side('工具总览').click()
+  await entry('ID 生成器').click()
+  const currentId = page.getByLabel('当前 ID')
+  const firstId = await currentId.textContent()
+  assert.match(firstId, /^[0-9a-f]{8}-[0-9a-f]{4}-4/)
+  await button('重新生成').click()
+  assert.notEqual(await currentId.textContent(), firstId)
+  const size = page.getByRole('spinbutton', { name: '数量' })
+  for (const count of ['', '0', '2.5', '1001']) {
+    await size.fill(count)
+    assert.ok(await button('生成列表').isDisabled())
+  }
+  await size.fill('3')
+  for (const [name, format] of [
+    ['UUID v1', /^[0-9a-f]{8}-[0-9a-f]{4}-1/],
+    ['NanoID', /^[a-zA-Z0-9_-]{21}$/],
+    ['CUID2', /^[a-z][a-z0-9]{23}$/],
+    ['ULID', /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/],
+    ['Snowflake (雪花算法)', /^\d{18,19}$/],
+    ['MongoDB ObjectId', /^[a-f0-9]{24}$/]
+  ]) {
+    await button(name).click()
+    assert.match(await currentId.textContent(), format)
+    const list = page.getByLabel('生成列表结果')
+    assert.ok(!(await list.isVisible()))
+    await button('生成列表').click()
+    const ids = (await list.inputValue()).split('\n')
+    assert.equal(ids.length, 3)
+    for (const id of ids) assert.match(id, format)
+  }
   await page.getByTitle('后退').click()
   await entry('哈希计算').click()
   await input.fill('abc')
@@ -188,6 +250,7 @@ try {
   await page.evaluate(() => document.activeElement.blur())
   await shot('dark')
   for (const [title, id] of [
+    ['颜色值转换', 'color'],
     ['哈希计算', 'hash'],
     ['JWT 解析', 'jwt'],
     ['文本处理', 'text'],
@@ -232,7 +295,7 @@ try {
   const again = await start()
   assert.equal(await again.locator('.shell').getAttribute('data-theme'), 'dark')
   assert.equal(await again.locator('.star[aria-pressed=true]').count(), 1)
-  assert.equal(await again.locator('.cards.list').count(), 2)
+  assert.equal(await again.locator('.cards.list').count(), 1)
   await toggleSidebar(again, true)
   assert.equal(
     await again.getByRole('button', { name: '开发工具', exact: true }).getAttribute('aria-expanded'),

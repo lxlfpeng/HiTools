@@ -398,7 +398,6 @@ test('file preview formats XML and JSON locally and restores the original', asyn
   await text('layout.xml').click()
   const preview = panel.locator('.device-preview')
   const lines = () => preview.locator('.cm-line').allTextContents()
-  await button('格式美化').click()
   await button('查看原文').waitFor()
   assert.deepEqual(await lines(), [
     '<?xml version="1.0"?>',
@@ -421,11 +420,13 @@ test('file preview formats XML and JSON locally and restores the original', asyn
   await button('格式美化').click()
   await write('preview-text', '{"id":9007199254740993,"a":[true,null]}')
   await text('data.JSON').click()
-  await button('格式美化').waitFor()
-  assert.equal((await lines()).length, 1)
+  await preview.getByLabel('JSON 预览').waitFor()
+  await button('查看原文').waitFor()
+  assert.equal((await lines()).length, 7)
+  await button('查看原文').click()
+  assert.deepEqual(await lines(), ['{"id":9007199254740993,"a":[true,null]}'])
   await text('data.JSON').click({ button: 'right' })
   await page.getByRole('menuitem', { name: '预览' }).click()
-  await dialog().getByRole('button', { name: '格式美化' }).click()
   await dialog().getByRole('button', { name: '查看原文' }).waitFor()
   assert.deepEqual(await dialog().locator('.cm-line').allTextContents(), [
     '{',
@@ -453,7 +454,6 @@ test('file preview keeps malformed or truncated XML and JSON readable', async ()
   ]) {
     await write('preview-text', raw)
     await text(name).click()
-    await button('格式美化').click()
     await preview.getByRole('alert').waitFor()
     assert.deepEqual(await preview.locator('.cm-line').allTextContents(), [raw])
   }
@@ -476,7 +476,6 @@ test('file preview preserves styled Android text and allows a DOCTYPE literal in
   ]) {
     await write('preview-text', '<resources>' + items.join('') + '</resources>')
     await text(fileName).click()
-    await button('格式美化').click()
     await button('查看原文').waitFor()
     assert.deepEqual(await preview.locator('.cm-line').allTextContents(), [
       '<resources>',
@@ -485,22 +484,68 @@ test('file preview preserves styled Android text and allows a DOCTYPE literal in
     ])
   }
 })
-test('file preview leaves ordinary logs and HTML alone and recognizes structured text', async () => {
-  await write('listing', '81b4|10|20|./app.log\n81b4|10|20|./index.html\n81b4|10|20|./settings.txt\n')
+test('file preview recognizes whole documents in logs and leaves mixed logs alone', async () => {
+  await write(
+    'listing',
+    '81b4|10|20|./app.log\n81b4|10|20|./dump.log\n81b4|10|20|./data.log\n81b4|10|20|./settings.txt\n'
+  )
   await tab('文件')
-  for (const [fileName, raw] of [
-    ['app.log', '[2026-05-01 11:01:02] INFO file opened'],
-    ['index.html', '<html><body><br></body></html>']
+  const preview = panel.locator('.device-preview')
+  const log = '[2026-05-01 11:01:02] INFO {"id":1}'
+  await write('preview-text', log)
+  await text('app.log').click()
+  await preview.getByText(log, { exact: true }).waitFor()
+  assert.equal(await button('格式美化').count(), 0)
+  for (const [name, raw, formatted] of [
+    ['dump.log', '<root><item/></root>', '<root>\n  <item/>\n</root>'],
+    ['data.log', '{"id":1}', '{\n  "id": 1\n}'],
+    ['settings.txt', '[1,2]', '[\n  1,\n  2\n]']
   ]) {
     await write('preview-text', raw)
-    await text(fileName).click()
-    await panel.locator('.device-preview').getByText(raw, { exact: true }).waitFor()
-    assert.equal(await button('格式美化').count(), 0)
+    await text(name).click()
+    await button('查看原文').waitFor()
+    assert.deepEqual(await preview.locator('.cm-line').allTextContents(), formatted.split('\n'))
   }
-  await write('preview-text', '[1,2,3]')
-  await text('settings.txt').click()
+})
+test('file preview highlights source and formats five code languages on demand without executing or writing', async () => {
+  const samples = [
+    ['index.html', 'HTML', '<article><h1>标题</h1><p>正文</p></article>', '  <h1>标题</h1>'],
+    ['code.js', 'JavaScript', 'function run(){throw Error("test")}run()', "  throw Error('test');"],
+    ['style.css', 'CSS', 'body{color:red;}', '  color: red;'],
+    ['query.sql', 'SQL', 'select id from users', '  id'],
+    ['app.yaml', 'YAML', 'config: {enabled: true}', '  enabled: true']
+  ]
+  await write(
+    'listing',
+    [...samples.map(([name]) => name), 'bad.js', 'large.css']
+      .map((name) => '81b4|10|20|./' + name + '\n')
+      .join('')
+  )
+  await tab('文件')
+  const preview = panel.locator('.device-preview')
+  const lines = () => preview.locator('.cm-line').allTextContents()
+  for (const [name, language, raw, formattedLine] of samples) {
+    await write('preview-text', raw)
+    await text(name).click()
+    await preview.getByLabel(language + ' 预览').waitFor()
+    assert.deepEqual(await lines(), [raw])
+    await preview.locator('.cm-line span[class]').first().waitFor()
+    await button('格式美化').click()
+    await button('查看原文').waitFor()
+    assert.ok((await lines()).includes(formattedLine), name)
+    await button('查看原文').click()
+    assert.deepEqual(await lines(), [raw])
+  }
+  await write('preview-text', 'function (')
+  await text('bad.js').click()
   await button('格式美化').click()
-  await button('查看原文').waitFor()
+  await preview.getByRole('alert').waitFor()
+  assert.deepEqual(await lines(), ['function ('])
+  await write('preview-text', 'body{color:red;}'.repeat(7000))
+  await text('large.css').click()
+  await preview.getByText(/仅预览前/).waitFor()
+  assert.ok(await button('格式美化').isDisabled())
+  assert.equal(await read('mutations'), '')
 })
 test('file preview reports depth and output limits separately and discards background results on switch', async () => {
   await write('listing', '81b4|10|20|./deep.json\n81b4|10|20|./wide.json\n81b4|10|20|./ok.json\n')
@@ -514,7 +559,6 @@ test('file preview reports depth and output limits separately and discards backg
   ]) {
     await write('preview-text', raw)
     await text(fileName).click()
-    await button('格式美化').click()
     const alert = preview.getByRole('alert')
     await alert.waitFor()
     assert.match(await alert.innerText(), reason)
@@ -523,7 +567,6 @@ test('file preview reports depth and output limits separately and discards backg
   await write('preview-text', '{"ok":true}')
   await button('格式美化').click()
   await text('ok.json').click()
-  await button('格式美化').click()
   await button('查看原文').waitFor()
   assert.deepEqual(await preview.locator('.cm-line').allTextContents(), ['{', '  "ok": true', '}'])
   assert.equal(await preview.getByRole('alert').count(), 0)

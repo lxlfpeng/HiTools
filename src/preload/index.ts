@@ -13,7 +13,43 @@ window.addEventListener('message', (e) => {
   if (e.source === window && e.data?.kind === 'cast:connect' && e.ports.length === 1)
     ipcRenderer.postMessage(channel('connect', e.data.scope), e.data.settings, [e.ports[0]])
 })
+let importVersion = 0
 const desktop: Desktop = {
+  compression: {
+    choose: () => ipcRenderer.invoke('compress:choose'),
+    async add(file) {
+      const version = importVersion
+      const path = webUtils.getPathForFile(file)
+      const data = path || file.size > 64 * 1024 * 1024 ? undefined : new Uint8Array(await file.arrayBuffer())
+      if (version !== importVersion) return
+      return ipcRenderer.invoke('compress:add', path, file.name, data)
+    },
+    change: (settings) => ipcRenderer.invoke('compress:settings', settings),
+    action(kind, id) {
+      if (kind === 'cancel' || kind === 'clear') importVersion++
+      return ipcRenderer.invoke('compress:action', kind, id)
+    },
+    preview: (id, revision) => ipcRenderer.invoke('compress:preview', id, revision),
+    save: (ids, single) => ipcRenderer.invoke('compress:save', ids, single),
+    listen(fn) {
+      const listener = (_event: Electron.IpcRendererEvent, rows: Parameters<typeof fn>[0]) => fn(rows)
+      ipcRenderer.on('compress:rows', listener)
+      return () => { ipcRenderer.removeListener('compress:rows', listener) }
+    }
+  },
+  http: {
+    send: (request) => ipcRenderer.invoke('http:send', request),
+    cancel: () => ipcRenderer.send('http:cancel')
+  },
+  markdown: {
+    chooseFolder: () => ipcRenderer.invoke('md:folder'),
+    list: (id) => ipcRenderer.invoke('md:list', id),
+    open: (id) => ipcRenderer.invoke('md:open', id),
+    save: (id, name, text, images, as) => ipcRenderer.invoke('md:save', id, name, text, images, as),
+    image: (id, path) => ipcRenderer.invoke('md:image', id, path),
+    release: (id) => ipcRenderer.send('md:release', id),
+    discard: (name) => ipcRenderer.sendSync('md:discard', name)
+  },
   onApkChecks(fn) {
     const listener = (_event: Electron.IpcRendererEvent, status: Parameters<typeof fn>[0]) => fn(status)
     ipcRenderer.on('apk:checks', listener)
@@ -154,6 +190,7 @@ const desktop: Desktop = {
   readJson: (id) => ipcRenderer.invoke('json:read', id),
   cancelJson: (id) => ipcRenderer.send('json:cancel', id),
   openText: () => ipcRenderer.invoke('document:open'),
+  choosePhoto: () => ipcRenderer.invoke('document:photo'),
   exportQrPng: (action, data) => ipcRenderer.invoke('document:qr-png', action, data),
   saveText: (text, name) => ipcRenderer.invoke('document:save', text, name),
   onCommand(run) {

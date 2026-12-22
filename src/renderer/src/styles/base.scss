@@ -551,12 +551,6 @@ main > * {
   top: 9px;
   right: 8px;
 }
-.planned {
-  box-shadow: none;
-  .tile {
-    filter: saturate(0.72);
-  }
-}
 .list {
   gap: 8px;
   .entry {

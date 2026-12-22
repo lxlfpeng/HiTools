@@ -22,8 +22,8 @@ jobs:
       matrix:
         include:
           - platform: macOS-arm64
-            # Build both DMGs on the same runner image and verify the actual Mach-O targets.
-            runner: macos-15-intel
+            # Install sharp and libvips on a runner matching the target CPU.
+            runner: macos-15
             arch: arm64
             args: --mac --arm64
             ext: dmg

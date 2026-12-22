@@ -1,8 +1,7 @@
 import { formatXml } from '../formatXml.ts'
 import { transform, writeJson } from '../formatJson.ts'
-import type { PreviewFormat } from './previewKind'
 
-export function formatPreview(text: string, format: PreviewFormat) {
+export function formatPreview(text: string, format: 'XML' | 'JSON') {
   const source = text.replace(/^\uFEFF/, '')
   const parts: string[] = []
   let remaining = 2_000_000

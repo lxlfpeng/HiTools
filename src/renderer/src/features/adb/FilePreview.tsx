@@ -10,7 +10,7 @@ import 'luna-video-player/css'
 import 'luna-music-player/css'
 import 'luna-music-visualizer/css'
 import 'luna-text-viewer/css'
-import { previewFormat } from './previewKind'
+import { previewFormat, previewLimit } from './previewKind'
 import { StructuredPreview } from './StructuredPreview'
 import { bridge, reason } from './common'
 import type { Entry } from '../../../../shared/adb'
@@ -91,8 +91,8 @@ export function FilePreview({
   if (kind === 'audio') return <Music name={file.name} url={data.url!} theme={theme} />
   const text = data.text || ''
   const format = previewFormat(path, text)
-  const truncated = text.length > 100000
-  const visible = text.slice(0, 100000)
+  const truncated = text.length > previewLimit
+  const visible = text.slice(0, previewLimit)
   if (format) return <StructuredPreview text={visible} format={format} truncated={truncated} />
   return (
     <TextViewer

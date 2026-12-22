@@ -28,6 +28,9 @@
     overflow: auto;
     user-select: text;
   }
+}
+.code-page,
+.http-page {
   .format-editor {
     flex: 1;
     min-height: 0;

@@ -1,0 +1,270 @@
+.compress-page {
+  padding: 14px 18px;
+  gap: 12px;
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+  --border: color-mix(in srgb, var(--line) 68%, var(--surface));
+  &.dragging {
+    outline: 2px dashed var(--underline);
+    outline-offset: -7px;
+  }
+  > header,
+  footer,
+  .compress-tools,
+  .compress-notice,
+  small,
+  .compress-settings,
+  .compress-settings div,
+  label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  > header,
+  .compress-notice,
+  .compress-tools {
+    button {
+      min-height: 31px;
+      gap: 5px;
+      padding: 0 12px;
+      background: var(--btn);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      white-space: nowrap;
+      &:enabled:hover {
+        background: var(--btn-hover);
+        border-color: var(--underline);
+      }
+      &.primary {
+        background: #3566d6;
+        color: white;
+        border-color: transparent;
+        &:enabled:hover {
+          background: #4275e3;
+        }
+      }
+      &[aria-pressed='true'] {
+        color: var(--pressed-fg);
+        background: var(--pressed);
+        border-color: transparent;
+      }
+    }
+  }
+  .compress-progress {
+    color: var(--hint);
+  }
+  .compress-notice {
+    padding: 7px 10px;
+    background: var(--tone);
+    border-radius: 7px;
+    overflow-wrap: anywhere;
+  }
+  .compress-drop {
+    flex: 1;
+    flex-direction: column;
+    min-height: 300px;
+    gap: 12px;
+    border: 1px dashed var(--box-line);
+    border-radius: 12px;
+    background: var(--box);
+    color: var(--hint);
+    &:hover {
+      border-color: var(--underline);
+      background: var(--tone);
+    }
+    span {
+      display: grid;
+      place-items: center;
+      color: var(--accent-link);
+      background: var(--pressed);
+      width: 68px;
+      height: 68px;
+      border-radius: 20px;
+      margin-bottom: 5px;
+    }
+    b {
+      font-size: 18px;
+      color: var(--text);
+    }
+    strong {
+      background: #3566d6;
+      color: white;
+      padding: 9px 25px;
+      border-radius: 7px;
+      margin-top: 8px;
+    }
+  }
+  .compress-settings {
+    flex-wrap: wrap;
+    gap: 10px 20px;
+    border: none;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+    &:empty {
+      display: none;
+    }
+    div {
+      font-weight: 600;
+    }
+    select {
+      font: inherit;
+      font-weight: 400;
+      max-width: 142px;
+      padding: 4px 6px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      background: var(--btn);
+    }
+    label {
+      font-weight: 400;
+      color: var(--hint);
+      gap: 4px;
+    }
+    input {
+      width: clamp(60px, 10cqw, 130px);
+      accent-color: var(--underline);
+    }
+    output {
+      width: 3ch;
+      text-align: right;
+    }
+  }
+  .compress-list {
+    overflow: auto;
+    flex: 0 1 auto;
+    min-height: 78px;
+    max-height: 31%;
+    background: var(--box);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 16% 14% 14% 11% 13%;
+      padding: 0 12px;
+      width: 100%;
+      text-align: left;
+      align-items: center;
+      min-height: 36px;
+      font-size: 13px;
+      span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        padding-right: 6px;
+      }
+      span:last-child {
+        display: flex;
+        gap: 5px;
+        align-items: center;
+        justify-content: flex-end;
+        padding-right: 0;
+      }
+    }
+    div.grid {
+      background: var(--tone);
+      color: var(--hint);
+      font-size: 12px;
+      position: sticky;
+      top: 0;
+      z-index: 1;
+    }
+    button.grid {
+      border-top: 1px solid var(--grid);
+      &:hover {
+        background: var(--hover);
+      }
+      &[aria-pressed='true'] {
+        background: var(--pressed);
+        box-shadow: inset 3px 0 var(--underline);
+      }
+    }
+  }
+  .compress-tools {
+    b {
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
+      max-width: 45%;
+    }
+    small {
+      white-space: nowrap;
+    }
+    button {
+      padding: 0 9px;
+      min-height: 28px;
+      font-size: 12px;
+    }
+  }
+  .compress-preview,
+  .compress-placeholder {
+    flex: 1;
+    min-height: 145px;
+  }
+  .compress-placeholder {
+    display: grid;
+    place-items: center;
+    background: var(--tone);
+    border-radius: 9px;
+  }
+  .compress-preview {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    section {
+      min-height: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--box);
+    }
+    section > div:first-child {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      small {
+        color: var(--hint);
+      }
+    }
+    .compress-canvas {
+      overflow: auto;
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      background: repeating-conic-gradient(var(--grid) 0 25%, var(--surface) 0 50%) 0 0/18px 18px;
+      span {
+        margin: auto;
+        background: var(--box);
+        padding: 6px;
+        border-radius: 6px;
+      }
+    }
+    canvas {
+      display: block;
+      margin: auto;
+      flex: none;
+    }
+    &:not(.zoom) canvas {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+    }
+  }
+  @container (max-width:720px) {
+    .compress-list .grid {
+      font-size: 12px;
+      padding: 0 8px;
+      grid-template-columns: minmax(0, 1fr) 17% 14% 14% 10% 13%;
+    }
+    header button {
+      padding: 0 8px;
+    }
+    .compress-tools b {
+      max-width: 30%;
+    }
+  }
+}

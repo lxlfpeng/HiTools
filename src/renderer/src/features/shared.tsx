@@ -37,10 +37,12 @@ export function Tabs({
 export function Copy({
   value,
   label = '复制',
+  icon,
   className
 }: {
   value: string
   label?: string
+  icon?: React.ReactNode
   className?: string
 }) {
   const [status, set] = useState('')
@@ -50,7 +52,7 @@ export function Copy({
       disabled={!value}
       onClick={async () => {
         try {
-          await navigator.clipboard.writeText(value)
+          await window.desktop.copyText(value)
           set('已复制')
         } catch {
           set('复制失败')
@@ -58,6 +60,7 @@ export function Copy({
         setTimeout(() => set(''), 1200)
       }}
     >
+      {icon}
       {status || label}
     </button>
   )

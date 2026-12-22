@@ -1,0 +1,182 @@
+.id-page {
+  container-type: inline-size;
+  --id-line: color-mix(in srgb, var(--line) 75%, var(--bg));
+  --id-tint: color-mix(in srgb, var(--success) 8%, var(--surface));
+  max-width: 1320px;
+  margin: auto;
+  gap: clamp(20px, 4vh, 40px);
+
+  > header {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+  }
+  p,
+  h3 {
+    color: var(--hint);
+    font-size: 13px;
+  }
+  h3 {
+    padding: 0 5px 8px;
+    font-weight: 550;
+  }
+  h2 svg {
+    color: var(--success);
+  }
+  .id-layout {
+    display: grid;
+    grid-template-columns: clamp(204px, 23cqw, 284px) minmax(0, 1fr);
+    gap: clamp(16px, 2.5cqw, 32px);
+    align-items: start;
+  }
+  .id-types {
+    display: grid;
+    gap: 6px;
+    button {
+      justify-content: flex-start;
+      gap: 10px;
+      padding: clamp(6px, 1.25vh, 13px) 10px;
+      font-weight: 500;
+      font-size: clamp(13px, 1.25cqw, 14px);
+      border-radius: 12px;
+      color: var(--hint);
+      border: 1px solid transparent;
+      span {
+        display: grid;
+        place-items: center;
+        width: 30px;
+        height: 30px;
+        border-radius: 8px;
+        background: var(--surface);
+      }
+      &:hover {
+        background: var(--hover);
+      }
+      &[aria-pressed='true'] {
+        border-color: color-mix(in srgb, var(--success) 35%, transparent);
+        color: var(--text);
+        background: var(--id-tint);
+        span {
+          color: var(--success);
+          background: color-mix(in srgb, currentColor 11%, transparent);
+        }
+      }
+    }
+  }
+  .id-results {
+    display: grid;
+    min-width: 0;
+    gap: clamp(14px, 3vh, 24px);
+    container-type: inline-size;
+    section {
+      min-width: 0;
+      border: 1px solid var(--id-line);
+      border-radius: 15px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+    header,
+    .id-batch {
+      padding: clamp(14px, 3cqw, 24px);
+    }
+    header p {
+      margin-top: 5px;
+    }
+    button,
+    input {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 34px;
+      padding: 0 14px;
+      border: 1px solid var(--btn-line);
+      background: var(--btn);
+      border-radius: 8px;
+      font-weight: 500;
+    }
+    button:enabled:hover {
+      background: var(--btn-hover);
+    }
+    .id-primary {
+      background: #14845f;
+      border-color: transparent;
+      color: white;
+      &:enabled:hover {
+        background: #0d7351;
+      }
+    }
+    input {
+      width: 84px;
+      font-weight: 400;
+      padding: 0 9px;
+    }
+    input:focus,
+    textarea:focus {
+      outline: 2px solid var(--success);
+      outline-offset: 1px;
+    }
+  }
+  .id-preview {
+    display: grid;
+    place-items: center;
+    padding: clamp(28px, 5vh, 52px) 12px;
+    gap: clamp(24px, 4vh, 36px);
+    border-top: 1px solid var(--id-line);
+    background: color-mix(in srgb, var(--bg) 45%, var(--surface));
+    output {
+      font:
+        500 clamp(15px, 4cqw, 34px)/1.35 ui-monospace,
+        Menlo,
+        Consolas,
+        monospace;
+      user-select: all;
+      overflow-wrap: anywhere;
+      text-align: center;
+    }
+    button {
+      height: 40px;
+      min-width: 102px;
+      padding: 0 21px;
+      border-radius: 10px;
+    }
+  }
+  .id-batch {
+    form,
+    .id-list > div,
+    label {
+      display: flex;
+      gap: 9px;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    [role='alert'] {
+      color: var(--error);
+      text-align: right;
+      margin-top: 8px;
+    }
+    .id-list {
+      border-top: 1px solid var(--id-line);
+      margin-top: 16px;
+      padding-top: 12px;
+      span {
+        font-size: 13px;
+        color: var(--hint);
+      }
+    }
+    textarea {
+      display: block;
+      margin-top: 10px;
+      padding: 9px 12px;
+      width: 100%;
+      border-radius: 8px;
+      background: var(--bg);
+      font:
+        13px/1.8 ui-monospace,
+        Menlo,
+        Consolas,
+        monospace;
+      resize: vertical;
+    }
+  }
+}

@@ -4,15 +4,9 @@ import { EditorView, lineNumbers, keymap, placeholder } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { HighlightStyle, syntaxHighlighting, indentUnit } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
-import { html } from '@codemirror/lang-html'
-import { xml } from '@codemirror/lang-xml'
-import { sql } from '@codemirror/lang-sql'
-import { css } from '@codemirror/lang-css'
-import { javascript } from '@codemirror/lang-javascript'
-import { yaml } from '@codemirror/lang-yaml'
+import { grammar } from './grammar'
 import type { Language } from './languages'
 
-const grammar = { HTML: html(), XML: xml(), SQL: sql(), CSS: css(), JavaScript: javascript(), YAML: yaml() }
 const colors = HighlightStyle.define([
   { tag: [tags.propertyName, tags.tagName, tags.className], color: 'var(--code-key)' },
   { tag: [tags.keyword, tags.bool, tags.null], color: 'var(--code-literal)', fontWeight: 'bold' },
@@ -23,14 +17,15 @@ const colors = HighlightStyle.define([
 ])
 const settings = new Compartment()
 interface Props {
-  language: Language
+  language: Language | 'JSON'
+  label?: string
   wrap: boolean
   indent: number
   editor?: RefObject<EditorView | null>
   onEdit?: (hasText: boolean) => void
   value?: string
 }
-export function CodeEditor({ language, wrap, indent, editor, onEdit, value }: Props) {
+export function CodeEditor({ language, wrap, indent, editor, onEdit, value, label }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
   const callback = useRef(onEdit)
@@ -42,7 +37,10 @@ export function CodeEditor({ language, wrap, indent, editor, onEdit, value }: Pr
         settings.of([]),
         lineNumbers(),
         syntaxHighlighting(colors),
-        EditorView.contentAttributes.of({ 'aria-label': editor ? '原始代码' : '格式化结果', tabindex: '0' }),
+        EditorView.contentAttributes.of({
+          'aria-label': label ?? (editor ? '原始代码' : '格式化结果'),
+          tabindex: '0'
+        }),
         editor
           ? [
               history(),
@@ -66,7 +64,7 @@ export function CodeEditor({ language, wrap, indent, editor, onEdit, value }: Pr
       view.current = null
       if (editor) editor.current = null
     }
-  }, [editor])
+  }, [editor, label])
   useLayoutEffect(() => {
     view.current!.dispatch({
       effects: settings.reconfigure([
@@ -75,7 +73,7 @@ export function CodeEditor({ language, wrap, indent, editor, onEdit, value }: Pr
         wrap ? EditorView.lineWrapping : []
       ])
     })
-  }, [language, indent, wrap])
+  }, [language, indent, wrap, label])
   useLayoutEffect(() => {
     if (value === undefined) return
     const cm = view.current!
@@ -84,6 +82,6 @@ export function CodeEditor({ language, wrap, indent, editor, onEdit, value }: Pr
       selection: { anchor: 0 },
       scrollIntoView: true
     })
-  }, [value])
+  }, [value, label])
   return <div className="format-editor" ref={host} />
 }

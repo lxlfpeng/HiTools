@@ -101,6 +101,22 @@ try {
     await button('处理')
     await p.waitForFunction(() => document.querySelector('.text-page textarea[readonly]').value === 'Hello\n')
   })
+  await check(
+    'punctuation preserves links without consuming surrounding prose in both text paths',
+    async () => {
+      await p.getByRole('tab', { name: '标点转换' }).click()
+      await button('英文转中文')
+      const input = p.locator('.text-page textarea').first()
+      for (const count of [1, 250]) {
+        await input.fill('见(https://example.org/a(b)?q=1,2),邮箱:hello@example.com。\n'.repeat(count))
+        await button('转换')
+        await p.waitForFunction(
+          (expected) => document.querySelector('.text-page textarea[readonly]').value === expected,
+          '见（https://example.org/a(b)?q=1,2），邮箱：hello@example.com。\n'.repeat(count)
+        )
+      }
+    }
+  )
   await side('JSON 格式化')
   await editor.click()
   await p.keyboard.insertText('{"keep":123}')

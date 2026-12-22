@@ -36,10 +36,45 @@ function codec(text: string, i: number, reverse: boolean) {
     ? raw
     : raw.replace(/[^\x20-\x7e]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0'))
 }
+// Match the host separately so punctuation after a bare address belongs to the sentence.
+// Path/query commas can be data (e.g. ?ids=1,2) or introduce Chinese prose.
+const address =
+  /((?:https?:\/\/|ftp:\/\/|www\.)(?:[\p{L}\p{N}._~:%+$&*-]+@)?(?:[\p{L}\p{N}._-]+|\[[a-f\d:.]+\])(?::\d+)?)|(?<![\w.%+-])[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/giu
+
+// Stop at the first unmatched closing bracket. Keep paired brackets in paths and queries.
+function urlEnd(text: string, start: number, end: number) {
+  if ('/?#'.includes(text[end])) {
+    const part =
+      /[\p{L}\p{N}\p{M}\p{Extended_Pictographic}\p{Emoji_Component}._~/?#@$&*+=%|-]+|'|[,:;!](?!\p{Script=Han})|[()[\]]/uy
+    part.lastIndex = end
+    const closing: string[] = []
+    const quoted = text[start - 1] === "'"
+    let valueQuote = false
+    let token
+    while ((token = part.exec(text))) {
+      const c = token[0]
+      if (c === "'") {
+        // An apostrophe can close a quoted query value or the surrounding prose.
+        if (valueQuote) valueQuote = false
+        else if (text[end - 1] === '=') valueQuote = true
+        else if (
+          quoted &&
+          /^(?:[.,:;!?]*(?:$|[\s，。！？；）)\]]|\p{Script=Han}))/u.test(text.slice(part.lastIndex))
+        )
+          break
+      }
+      if (c === '(' || c === '[') closing.push(c === '(' ? ')' : ']')
+      else if ((c === ')' || c === ']') && closing.pop() !== c) break
+      end = part.lastIndex
+    }
+  }
+  while (end > start && ',.:;!?'.includes(text[end - 1])) end--
+  return end
+}
+
 function punctuation(text: string, i: number, links: boolean, numbers: boolean) {
   const en = ',.:;()[]{}!?',
     cn = '，。：；（）【】｛｝！？'
-  const protectedText = /(?:https?:\/\/|ftp:\/\/|www\.)[^\s，。！？；]+|(?<![\w.%+-])[\w.%+-]+@[\w.-]+\.\w+/gi
   let single = false,
     double = false
   function singleChar(c: string, pos: number) {
@@ -61,16 +96,21 @@ function punctuation(text: string, i: number, links: boolean, numbers: boolean) 
   }
   let out = '',
     pos = 0
-  if (links)
-    for (const match of text.matchAll(protectedText)) {
-      while (pos < match.index) {
+  if (links) {
+    const pattern = new RegExp(address)
+    let match
+    while ((match = pattern.exec(text))) {
+      const start = match.index
+      const end = match[1] ? urlEnd(text, start, pattern.lastIndex) : pattern.lastIndex
+      pattern.lastIndex = end
+      while (pos < start) {
         out += singleChar(text[pos], pos)
         pos++
       }
-      const value = match[0].replace(/[,.:;!?]+$/, '')
-      out += value
-      pos += value.length
+      out += text.slice(start, end)
+      pos = end
     }
+  }
   while (pos < text.length) {
     out += singleChar(text[pos], pos)
     pos++

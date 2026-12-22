@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { addRecent, settings, type Desktop, type Settings } from '../../shared/settings'
-import { lookup, type Tool } from './catalog'
+import { lookup } from './catalog'
 
 declare global {
   interface Window {
@@ -23,7 +23,7 @@ interface State {
   move: (delta: number) => void
   query: string
   search: (query: string) => void
-  dialog: 'settings' | 'keys' | Tool | null
+  dialog: 'settings' | 'keys' | null
   show: (dialog: State['dialog']) => void
 }
 
@@ -47,10 +47,9 @@ export const useApp = create<State>((set, get) => ({
   go: (id) => {
     const { routes, cursor, prefs, update } = get()
     const tool = lookup(id)
-    if (tool && !tool.view && !tool.planned) return set({ dialog: tool })
-    if (tool && ((tool.view && prefs.trackRecent) || prefs.folded.includes(tool.group))) {
+    if (tool && (prefs.trackRecent || prefs.folded.includes(tool.group))) {
       update({
-        recent: tool.view && prefs.trackRecent ? addRecent(prefs.recent, id) : prefs.recent,
+        recent: prefs.trackRecent ? addRecent(prefs.recent, id) : prefs.recent,
         folded: prefs.folded.filter((group) => group !== tool.group)
       })
     }

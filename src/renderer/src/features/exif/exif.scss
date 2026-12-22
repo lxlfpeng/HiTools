@@ -1,0 +1,118 @@
+.exif-page {
+  padding: 12px 18px 18px;
+  gap: 10px;
+  &.dragging .exif-body {
+    outline: 2px dashed var(--underline);
+    outline-offset: 3px;
+  }
+  small.space,
+  h2 {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  h2 {
+    font-size: 14px;
+    margin-bottom: 4px;
+    svg {
+      width: 17px;
+      color: var(--accent-link);
+    }
+  }
+  .exif-body {
+    display: grid;
+    min-height: 0;
+    flex: 1;
+    gap: 16px;
+    &.loaded {
+      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    }
+  }
+  .flat-column,
+  .exif-details {
+    min-height: 0;
+    overflow: auto;
+    gap: 12px;
+  }
+  .exif-details {
+    display: flex;
+    flex-direction: column;
+  }
+  section,
+  details,
+  .exif-empty {
+    padding: 12px 16px;
+    background: var(--box);
+    border: 1px solid var(--box-line);
+    border-radius: 8px;
+  }
+  summary {
+    font-weight: 600;
+    cursor: pointer;
+    line-height: 24px;
+  }
+  dl {
+    display: grid;
+    grid-template-columns: minmax(66px, 31%) 1fr;
+    margin: 0;
+    gap: 0 12px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.55;
+    user-select: text;
+    overflow-wrap: anywhere;
+  }
+  dt,
+  dd {
+    margin: 0;
+    padding: 5px 0;
+  }
+  dt {
+    color: var(--hint);
+  }
+  .exif-empty,
+  .exif-drop {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 12px;
+    text-align: center;
+    line-height: 1.6;
+    padding: 18px;
+    svg {
+      color: var(--accent-link);
+    }
+    b {
+      font-size: 17px;
+    }
+  }
+  .exif-empty p {
+    max-width: 25em;
+    color: var(--hint);
+  }
+  .exif-drop {
+    flex: 1;
+    min-height: 210px;
+    background: var(--tone);
+    border: 1px dashed var(--box-line);
+    border-radius: 9px;
+    &:hover {
+      border-color: var(--underline);
+    }
+    span {
+      padding: 6px 20px;
+      border-radius: 6px;
+      background: #3566d6;
+      color: white;
+    }
+    canvas {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      object-fit: contain;
+    }
+  }
+  .loaded .exif-drop {
+    padding: 12px;
+  }
+}

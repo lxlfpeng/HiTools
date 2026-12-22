@@ -34,16 +34,43 @@ try {
   await button('重新生成').click()
   const refreshed = await result.textContent()
   assert.notEqual(refreshed, initial)
-  // Intercept writes so the test never changes the user's clipboard.
-  await page.evaluate(() => {
-    navigator.clipboard.writeText = async (text) => {
-      window.copied = text
+  // Keep Chromium permissions, the preload bridge and IPC checks intact.
+  // Intercept only the native write to avoid replacing the user's clipboard.
+  await app.evaluate(({ clipboard }) => {
+    clipboard.writeText = async (text) => {
+      globalThis.copiedText = text
     }
   })
+  async function clickCopy(target) {
+    await target.waitFor()
+    await app.evaluate(async ({ app, BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      if (win.isFocused()) return
+      const { once } = process.getBuiltinModule('node:events')
+      const focused = once(win, 'focus', { signal: AbortSignal.timeout(5000) })
+      // Like the JSON clipboard tests, activate the native app on macOS before checking IPC.
+      app.focus({ steal: process.platform === 'darwin' })
+      win.focus()
+      await focused
+    })
+    await target.click()
+  }
+  async function checkCopy(expected) {
+    await app.evaluate(() => {
+      delete globalThis.copiedText
+    })
+    await clickCopy(button('复制密码'))
+    await area.getByRole('button', { name: /已复制|复制失败/ }).waitFor()
+    assert.ok(await button('已复制').isVisible(), 'password copy was rejected')
+    assert.ok(
+      await app.evaluate((_, value) => globalThis.copiedText === value, expected),
+      'clipboard must receive the exact plaintext'
+    )
+  }
+  await checkCopy(refreshed)
   await button('隐藏密码').click()
   assert.doesNotMatch(await result.textContent(), /[a-z0-9]/i)
-  await button('复制密码').click()
-  assert.equal(await page.evaluate(() => window.copied), refreshed)
+  await checkCopy(refreshed)
   await button('显示密码').click()
   assert.equal(await result.textContent(), refreshed)
   for (const label of ['大写字母', '小写字母', '符号']) await area.getByLabel(label).uncheck()
@@ -98,13 +125,34 @@ try {
   await shot('password-pin')
   await tab('随机密码')
   assert.match(await result.textContent(), /^[2346789]{128}$/)
-  await side('UUID 生成').click()
+  await side('ID 生成器').click()
   assert.equal(await area.locator('output').count(), 0)
+  const uuid = page.locator('.page-host:visible')
+  await uuid.getByRole('button', { name: '重新生成' }).click()
+  const value = await uuid.getByLabel('当前 ID').textContent()
+  assert.ok(value)
+  await clickCopy(uuid.getByRole('button', { name: '复制', exact: true }))
+  await uuid.getByRole('button', { name: '已复制' }).waitFor()
+  assert.equal(await app.evaluate(() => globalThis.copiedText), value)
+  await uuid.getByRole('button', { name: '生成列表' }).click()
+  const batch = await uuid.getByLabel('生成列表结果').inputValue()
+  assert.equal(batch.split('\n').length, 10)
+  await clickCopy(uuid.getByRole('button', { name: '复制全部' }))
+  assert.equal(await app.evaluate(() => globalThis.copiedText), batch)
   await app.evaluate(({ Menu }) => {
     const items = Menu.getApplicationMenu().items.flatMap((item) => item.submenu?.items ?? [])
     items.find((item) => item.label === '密码生成器').click()
   })
   await result.waitFor()
+  await app.evaluate(({ clipboard }) => {
+    clipboard.writeText = async () => {
+      globalThis.writeFailed = true
+      throw new Error('simulated clipboard write failure')
+    }
+  })
+  await clickCopy(button('复制密码'))
+  await button('复制失败').waitFor()
+  assert.ok(await app.evaluate(() => globalThis.writeFailed))
   await page.evaluate(() => {
     crypto.getRandomValues = () => {
       throw new Error('unavailable')

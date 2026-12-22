@@ -6,6 +6,9 @@ files:
   - out/**/*
 asar: true
 afterPack: scripts/bundle-adb.cjs
+asarUnpack:
+  - '**/node_modules/sharp/**/*'
+  - '**/node_modules/@img/**/*'
 mac:
   category: public.app-category.developer-tools
   identity: '-'

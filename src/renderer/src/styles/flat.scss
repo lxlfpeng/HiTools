@@ -79,32 +79,6 @@
     margin: 0;
     width: 100%;
   }
-  .planned-workspace {
-    display: grid;
-    place-content: center;
-    height: 100%;
-    gap: 10px;
-    text-align: center;
-    color: var(--muted);
-    font:
-      13px/17px 'Helvetica Neue',
-      sans-serif;
-    h1 {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      color: var(--text);
-      font:
-        bold 18px/23px 'Helvetica Neue',
-        sans-serif;
-      letter-spacing: normal;
-    }
-    svg {
-      stroke-width: 1.6;
-      stroke-linecap: round;
-      stroke-linejoin: round;
-    }
-  }
   .page-host {
     min-height: 0;
     height: 100%;

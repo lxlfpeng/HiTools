@@ -14,6 +14,9 @@ export interface JsonFile {
   name: string
 }
 export interface Desktop {
+  compression: import('./compression').CompressionBridge
+  http: import('./http').HttpBridge
+  markdown: import('./markdown').MarkdownBridge
   onApkChecks: (fn: (status: import('./apk').CheckStatus) => void) => () => void
   manageApkRules: (cmd: import('./apk').RuleCommand) => Promise<import('./apk').RuleResponse>
   openApkProject: (url: string) => Promise<void>
@@ -36,6 +39,7 @@ export interface Desktop {
   copyText: (text: string) => Promise<void>
   pasteText: () => Promise<string>
   openText: () => Promise<{ text: string; name: string } | undefined>
+  choosePhoto: () => Promise<import('./photo').PhotoSelection | undefined>
   exportQrPng: (action: 'copy' | 'save', data: Uint8Array) => Promise<boolean>
   saveText: (text: string, name: string) => Promise<boolean>
   onCommand: (run: (command: string) => void) => () => void

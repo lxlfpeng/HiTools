@@ -1,3 +1,6 @@
+import { installCompression } from './compression/ipc'
+import { installHttp } from './httpIpc'
+import { installMarkdown } from './markdown'
 import { installAdb } from './adb'
 import { installSessions } from './sessions'
 import { installApkCenter } from './apkCenter'
@@ -104,9 +107,12 @@ else {
       nativeTheme.themeSource = data.theme
     })
     const saving = installDocuments(() => main)
-    installSessions(profile, () => main, saving)
+    const savingMarkdown = installMarkdown(() => main)
+    const savingImages = installCompression(() => main, profile)
+    installSessions(profile, () => main, () => saving() || savingMarkdown() || savingImages())
     installHashes(() => main, profile)
     installApkCenter(() => main, profile)
+    installHttp(() => main)
     installAdb(() => main)
     const command = (label: string, accelerator: string, id: string) => ({
       label,
@@ -137,12 +143,17 @@ else {
       {
         label: '工具',
         submenu: [
+          { label: 'Markdown 管理器', click: () => main?.webContents.send('document:command', 'tool:markdown') },
           command('切换布局', 'Ctrl+L', 'layout'),
           command('新建标签', 'Ctrl+N', 'new'),
           { type: 'separator' },
+          { label: 'HTTP 接口测试', click: () => main?.webContents.send('document:command', 'tool:http') },
           { label: '代码格式化', click: () => main?.webContents.send('document:command', 'tool:format') },
+          { label: '颜色值转换', click: () => main?.webContents.send('document:command', 'tool:color') },
           { label: '内容对比', click: () => main?.webContents.send('document:command', 'tool:diff') },
-          { label: '二维码生成', click: () => main?.webContents.send('document:command', 'tool:qr') },
+          { label: '图片 EXIF 查看', click: () => main?.webContents.send('document:command', 'tool:exif') },
+          { label: '图片压缩', click: () => main?.webContents.send('document:command', 'tool:compress') },
+          { label: '二维码工具', click: () => main?.webContents.send('document:command', 'tool:qr') },
           { label: '密码生成器', click: () => main?.webContents.send('document:command', 'tool:password') }
         ]
       },

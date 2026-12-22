@@ -4,17 +4,17 @@ import { encodeQr } from '../src/renderer/src/features/qr/encode.ts'
 import { drawQr } from '../src/renderer/src/features/qr/image.ts'
 import { decodeQr } from './qrDecode.mjs'
 
-function image(modules, size) {
+function image(modules, size, style) {
   const pixels = new Uint8ClampedArray(size * size)
   const ctx = {
     fillStyle: '',
     fillRect(x, y, w, h) {
       assert.ok([x, y, w, h].every(Number.isInteger))
-      const value = this.fillStyle === '#fff' ? 255 : 0
+      const value = parseInt(this.fillStyle.slice(1, 3), 16)
       for (let i = y; i < y + h; i++) pixels.fill(value, i * size + x, i * size + x + w)
     }
   }
-  drawQr(ctx, modules, size)
+  drawQr(ctx, modules, size, style)
   return pixels
 }
 
@@ -53,4 +53,16 @@ test('QR keeps all data or reports capacity errors, including version 40-L', () 
   assert.equal(decodeQr(image(encodeQr(text, 'L'), 512), 512).text, text)
   assert.throws(() => encodeQr(text, 'H'), /降低纠错等级/)
   assert.throws(() => encodeQr('中'.repeat(1000), 'L'), /请缩短文本$/)
+})
+
+test('QR without margins fills the requested pixel grid, including uneven module sizes', () => {
+  const pixels = image(encodeQr('HiTools', 'M'), 128, {
+    foreground: '#123456',
+    background: '#fafafa',
+    margin: false
+  })
+  assert.equal(pixels[0], 0x12)
+  assert.equal(pixels[127], 0x12)
+  assert.equal(pixels[127 * 128], 0x12)
+  assert.equal(pixels[7 * 128 + 7], 0xfa)
 })

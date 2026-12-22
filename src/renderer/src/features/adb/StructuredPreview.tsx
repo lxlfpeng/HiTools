@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { jsonLanguage } from '@codemirror/lang-json'
+import { grammar } from '../code/grammar'
 import { xmlLanguage } from '@codemirror/lang-xml'
 import {
   foldGutter,
@@ -28,11 +28,11 @@ const previewXml = xmlLanguage.configure({
 })
 
 const colors = HighlightStyle.define([
-  { tag: [tags.propertyName, tags.tagName], color: 'var(--code-key)', fontWeight: 'bold' },
-  { tag: tags.attributeName, color: 'var(--accent-link)' },
+  { tag: [tags.propertyName, tags.tagName, tags.className], color: 'var(--code-key)', fontWeight: 'bold' },
+  { tag: [tags.attributeName, tags.function(tags.variableName)], color: 'var(--accent-link)' },
   { tag: [tags.string, tags.attributeValue], color: 'var(--code-string)' },
   { tag: tags.number, color: 'var(--code-number)' },
-  { tag: [tags.bool, tags.null], color: 'var(--code-literal)' },
+  { tag: [tags.keyword, tags.bool, tags.null], color: 'var(--code-literal)' },
   { tag: [tags.comment, tags.processingInstruction], color: 'var(--muted)' }
 ])
 
@@ -46,7 +46,9 @@ export function StructuredPreview({
   truncated: boolean
 }) {
   const host = useRef<HTMLDivElement>(null)
-  const [busy, setBusy] = useState(false)
+  const structured = format === 'JSON' || format === 'XML'
+  const canFormat = !truncated && !!text.trim()
+  const [busy, setBusy] = useState(structured && canFormat)
   const [formatted, setFormatted] = useState<string>()
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
@@ -63,10 +65,10 @@ export function StructuredPreview({
         EditorView.contentAttributes.of({ 'aria-label': format + ' 预览', tabindex: '0' }),
         EditorView.lineWrapping,
         lineNumbers(),
+        format === 'XML' ? previewXml : grammar[format],
+        syntaxHighlighting(colors),
         ...(pretty
           ? [
-              format === 'XML' ? previewXml : jsonLanguage,
-              syntaxHighlighting(colors),
               foldGutter(),
               EditorState.phrases.of({
                 'Fold line': '折叠',
@@ -96,19 +98,26 @@ export function StructuredPreview({
       setBusy(false)
     }
     try {
-      worker = new Worker(new URL('./preview.worker.ts', import.meta.url), { type: 'module' })
+      // Avoid loading the web and SQL formatters for automatic JSON/XML previews.
+      worker = structured
+        ? new Worker(new URL('./preview.worker.ts', import.meta.url), { type: 'module' })
+        : new Worker(new URL('../code/format.worker.ts', import.meta.url), { type: 'module' })
       worker.onmessage = ({ data }) => {
-        setFormatted(data.formatted)
-        setError(data.error ?? '')
+        setFormatted(data.value)
+        setError(data.error?.split('\n')[0] ?? '')
         setBusy(false)
       }
       worker.onerror = worker.onmessageerror = fail
-      worker.postMessage({ text, format })
+      worker.postMessage(
+        structured
+          ? { text, format }
+          : { text: text.replace(/^\uFEFF/, ''), language: format, indent: 2, maxLength: 2_000_000 }
+      )
     } catch {
       fail()
     }
     return () => worker?.terminate()
-  }, [busy, text, format])
+  }, [busy, text, format, structured])
 
   function toggle() {
     setError('')
@@ -132,7 +141,7 @@ export function StructuredPreview({
     <div className="structured-preview">
       <div className="device-toolbar">
         <span className="spacer">{format}</span>
-        <button className="format-preview" disabled={truncated || busy} onClick={toggle}>
+        <button className="format-preview" disabled={!canFormat || busy} onClick={toggle}>
           {pretty ? <Undo2 /> : <WandSparkles />}
           {busy ? '美化中…' : pretty ? '查看原文' : '格式美化'}
         </button>

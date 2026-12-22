@@ -56,3 +56,36 @@ test('preview distinguishes invalid JSON, duplicate keys, excess nesting and ove
     '{\n  "id": 9007199254740993,\n  "n": -0\n}'
   )
 })
+
+test('ADB preview uses code tool extensions before sniffing document content', () => {
+  for (const [path, language] of Object.entries({
+    'site.HTM': 'HTML',
+    'page.html': 'HTML',
+    'app.js': 'JavaScript',
+    'app.mjs': 'JavaScript',
+    'app.cjs': 'JavaScript',
+    'theme.css': 'CSS',
+    'a.SQL': 'SQL',
+    'values.yaml': 'YAML',
+    'values.yml': 'YAML',
+    'icon.svg': 'XML'
+  }))
+    assert.equal(previewFormat(path, '{}'), language, path)
+})
+test('only complete JSON and XML documents in logs are recognized', () => {
+  assert.equal(previewFormat('data.log', '\uFEFF {"x":1} '), 'JSON')
+  assert.equal(previewFormat('data.LOG', '[1,2]'), 'JSON')
+  assert.equal(previewFormat('dump.log', '<?xml version="1.0"?><root><item/></root><!-- end -->'), 'XML')
+  for (const raw of [
+    '[INFO] [1]',
+    '{"a":1}\n{"a":2}',
+    '12:30 <r/>',
+    '<x/><y/>',
+    '<x><y></x>',
+    '<html/>',
+    '<r/> trailing',
+    '<!DOCTYPE x><x/>',
+    '[1]' + ' '.repeat(100000)
+  ])
+    assert.equal(previewFormat('sample.log', raw), undefined)
+})

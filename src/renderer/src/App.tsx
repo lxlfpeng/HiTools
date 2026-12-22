@@ -35,7 +35,7 @@ const keys = [
   ['展开或收起侧栏', 'B'],
   ['打开设置', ','],
   ['快捷键', '/'],
-  ['代码格式化或开始对比', 'Enter']
+  ['代码格式化、开始对比或发送请求', 'Enter']
 ]
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 
@@ -66,7 +66,7 @@ function Cards({ items, title }: { items: Tool[]; title: string }) {
       </h2>
       <div className={'cards ' + prefs.layout}>
         {items.map((tool) => (
-          <article key={tool.id} className={'card ' + (tool.view ? '' : 'planned')}>
+          <article key={tool.id} className="card">
             <button className="entry" onClick={() => go(tool.id)}>
               <span className={'tile ' + tool.accent}>
                 <tool.icon size={23} />
@@ -76,7 +76,7 @@ function Cards({ items, title }: { items: Tool[]; title: string }) {
                 <span>{tool.summary}</span>
               </span>
             </button>
-            {tool.view && <Favorite tool={tool} />}
+            <Favorite tool={tool} />
           </article>
         ))}
       </div>
@@ -87,11 +87,8 @@ function Cards({ items, title }: { items: Tool[]; title: string }) {
 function Overview({ route }: { route: string }) {
   const { prefs, search, query, go, update, show } = useApp()
   const ids = route === 'favorites' ? prefs.favorites : route === 'recent' ? prefs.recent : null
-  const scope = ids ? ids.map(lookup).filter((t): t is Tool => !!t?.view) : tools
+  const scope = ids ? ids.map(lookup).filter((tool) => tool !== undefined) : tools
   const items = filterTools(scope, query)
-  const active = items.filter((tool) => tool.view)
-  const pending = items.filter((tool) => !tool.view)
-  const planned = pending.find((tool) => tool.planned)
   const home = route === 'home'
   const recent = route === 'recent'
   const title = [...pages, ...groups].find((page) => page.id === route)!.title
@@ -112,7 +109,7 @@ function Overview({ route }: { route: string }) {
             onChange={(e) => search(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return
-              const first = active[0] ?? planned
+              const first = items[0]
               if (e.key === 'Enter' && first) go(first.id)
               if (e.key === 'Escape') {
                 if (query) search('')
@@ -151,12 +148,8 @@ function Overview({ route }: { route: string }) {
           </div>
         </div>
         <Cards
-          items={active}
+          items={items}
           title={query ? '搜索结果' : recent ? '使用记录' : route === 'favorites' ? '已收藏' : '可用工具'}
-        />
-        <Cards
-          items={pending}
-          title={planned ? (pending.every((tool) => tool.planned) ? '待开发' : '待开发与待迁移') : '待迁移'}
         />
         {!items.length && (
           <div className="empty">
@@ -192,13 +185,6 @@ function Overview({ route }: { route: string }) {
 
 function Dialogs() {
   const { dialog, show, update, prefs, version, restoreJson } = useApp()
-  if (dialog && typeof dialog === 'object') {
-    return (
-      <FlatDialog title={dialog.title} onCancel={() => show(null)}>
-        <p>{dialog.summary}。此功能尚未迁移到 Electron 版。</p>
-      </FlatDialog>
-    )
-  }
   const settings = dialog === 'settings'
   if (!dialog) return null
   return (
@@ -271,7 +257,7 @@ export default function App() {
   const route = routes[cursor]
   const current = lookup(route)
   const visited = useRef(new Set<string>())
-  if (current?.view) visited.current.add(current.id)
+  if (current) visited.current.add(current.id)
   const category = [...pages, ...groups].find((page) => page.id === (current?.group ?? route))!
   const content = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -283,11 +269,12 @@ export default function App() {
   useEffect(
     () =>
       window.desktop.onCommand((command) => {
-        if (['tool:format', 'tool:diff', 'tool:qr', 'tool:password'].includes(command)) go(command.slice(5))
+        if (command.startsWith('tool:') && lookup(command.slice(5))) go(command.slice(5))
         if (
           route !== 'json' &&
+          route !== 'markdown' &&
           (command === 'new' ||
-            (command === 'open' && !['hash', 'text', 'format', 'diff', 'apk'].includes(route)))
+            (command === 'open' && !['hash', 'text', 'format', 'diff', 'apk', 'exif', 'compress', 'qr'].includes(route)))
         ) {
           go('json')
           useApp.setState({ pendingJson: command })
@@ -303,6 +290,12 @@ export default function App() {
       if (document.querySelector('dialog[open],.flat-overlay') || useApp.getState().dialog) return
       if (!(mac ? event.metaKey : event.ctrlKey) || event.isComposing) return
       const key = event.key.toLowerCase()
+      if (
+        route === 'markdown' &&
+        ['b', 'k', '/'].includes(key) &&
+        (event.target as HTMLElement)?.closest('.vditor')
+      )
+        return
       if (!['k', 'b', ',', '/'].includes(key)) return
       event.preventDefault()
       if (key === 'k') {
@@ -320,7 +313,7 @@ export default function App() {
       window.removeEventListener('keydown', keydown)
       media.removeEventListener('change', sync)
     }
-  }, [go, show, update])
+  }, [go, show, update, route])
   const compact = prefs.compact
   // Keep the button inside the drag region it excludes from native hit testing.
   const toggleInBar = mac && compact
@@ -395,49 +388,19 @@ export default function App() {
             >
               {dark ? <Sun /> : <Moon />}
             </button>
-            {current?.view && <Favorite tool={current} />}
+            {current && <Favorite tool={current} />}
           </div>
           {failed && <div role="alert">设置无法保存，重新启动后可能丢失。</div>}
           <main ref={content} className={current ? 'workspace-page' : ''}>
             {!current && <Overview route={route} />}
-            {current?.planned && (
-              <section className="planned-workspace" aria-label={current.title}>
-                <h1>
-                  <svg
-                    width="18"
-                    height="18"
-                    viewBox="0 0 20 20"
-                    fill="none"
-                    stroke="currentColor"
-                    aria-hidden
-                  >
-                    <path d="M6 5 1 10 6 15M14 5 19 10 14 15M12 3 8 17" />
-                  </svg>
-                  {current.title}
-                </h1>
-                <p>{current.summary}</p>
-              </section>
-            )}
             {tools
               .filter((tool) => visited.current.has(tool.id))
               .map((tool) => {
-                const View = tool.view!
+                const View = tool.view
                 return (
                   <div className="page-host" key={tool.id} hidden={route !== tool.id}>
                     <Suspense fallback={<Spin />}>
-                      {tool.id !== 'uuid' ? (
-                        <View />
-                      ) : (
-                        <div className="tool">
-                          <h1>
-                            <span className={'tile ' + tool.accent}>
-                              <tool.icon />
-                            </span>
-                            {tool.title}
-                          </h1>
-                          <View />
-                        </div>
-                      )}
+                      <View />
                     </Suspense>
                   </div>
                 )

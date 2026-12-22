@@ -7,7 +7,7 @@ export function Result({ value, title = '结果' }: { value: string; title?: str
   const [status, setStatus] = useState('')
   async function copy() {
     try {
-      await navigator.clipboard.writeText(value)
+      await window.desktop.copyText(value)
       setStatus('已复制')
     } catch {
       setStatus('请手动复制')

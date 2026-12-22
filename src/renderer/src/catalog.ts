@@ -1,21 +1,21 @@
 import {
   AlignJustify,
   ChartNoAxesColumn,
-  Asterisk,
   Braces,
+  Camera,
+  ImageDown,
   Clock3,
   Code2,
-  CodeXml,
   Columns2,
-  Command,
   Diamond,
-  FileCode2,
   FileDiff,
+  FilePenLine,
   Fingerprint,
+  Globe,
   Hash,
   KeyRound,
-  LockKeyhole,
   PackageSearch,
+  Palette,
   RectangleEllipsis,
   QrCode,
   Smartphone,
@@ -28,7 +28,7 @@ export const groups = [
   { id: 'data', title: 'JSON 工具' },
   { id: 'dev', title: '开发工具' },
   { id: 'string', title: '文本工具' },
-  { id: 'security', title: '加密与哈希' },
+  { id: 'security', title: '哈希工具' },
   { id: 'generate', title: '生成工具' },
   { id: 'android', title: 'Android 工具' }
 ] as const
@@ -42,9 +42,7 @@ export interface Tool {
   accent: string
   icon: LucideIcon
   sidebarIcon?: LucideIcon
-  // Swing has a workspace for this entry, but no working tool yet.
-  planned?: boolean
-  view?: ComponentType
+  view: ComponentType
 }
 
 export const tools: Tool[] = [
@@ -59,17 +57,6 @@ export const tools: Tool[] = [
     view: lazy(() => import('./features/Json'))
   },
   {
-    id: 'entity',
-    title: 'JSON 转实体',
-    group: 'data',
-    icon: FileCode2,
-    sidebarIcon: CodeXml,
-    accent: 'purple',
-    summary: '功能待开发',
-    keywords: '实体类 java class kotlin swift typescript',
-    planned: true
-  },
-  {
     id: 'format',
     title: '代码格式化',
     group: 'dev',
@@ -78,6 +65,16 @@ export const tools: Tool[] = [
     summary: '整理代码缩进与排版',
     keywords: 'format code html xml sql css javascript js yaml yml daima',
     view: lazy(() => import('./features/Code'))
+  },
+  {
+    id: 'http',
+    title: 'HTTP 接口测试',
+    group: 'dev',
+    icon: Globe,
+    accent: 'blue',
+    summary: '发送请求，检查响应与耗时',
+    keywords: 'https api rest 请求头 网络 调试 jiekou get post 参数 鉴权',
+    view: lazy(() => import('./features/http/Http'))
   },
   {
     id: 'timestamp',
@@ -90,6 +87,16 @@ export const tools: Tool[] = [
     view: lazy(() => import('./features/Timestamp'))
   },
   {
+    id: 'color',
+    title: '颜色值转换',
+    group: 'dev',
+    icon: Palette,
+    accent: 'pink',
+    summary: 'HEX、RGB、HSL、HSV 与 ARGB 互转',
+    keywords: 'color yanse 颜色转换 色值 调色板 取色 透明度 RGBA HSLA HSVA CSS Android',
+    view: lazy(() => import('./features/color/ColorConverter'))
+  },
+  {
     id: 'jwt',
     title: 'JWT 解析',
     group: 'dev',
@@ -99,6 +106,36 @@ export const tools: Tool[] = [
     summary: '令牌解析与字段说明',
     keywords: 'token decode header payload jiexi',
     view: lazy(() => import('./features/Jwt'))
+  },
+  {
+    id: 'exif',
+    title: '图片 EXIF 查看',
+    group: 'dev',
+    icon: Camera,
+    accent: 'cyan',
+    summary: '查看照片的拍摄设备、时间与地理位置',
+    keywords: '照片信息 图片信息 元数据 相机 镜头 光圈 快门 经纬度 定位 GPS ISO photo image jpeg heic',
+    view: lazy(() => import('./features/exif/Exif'))
+  },
+  {
+    id: 'compress',
+    title: '图片压缩',
+    group: 'dev',
+    icon: ImageDown,
+    accent: 'blue',
+    summary: '批量压缩 PNG、JPEG 和 WebP，预览对比',
+    keywords: '图片压缩 照片 批量 减色 无损 透明 image compress png jpg jpeg webp',
+    view: lazy(() => import('./features/image-compress/Compression'))
+  },
+  {
+    id: 'markdown',
+    title: 'Markdown 管理器',
+    group: 'string',
+    icon: FilePenLine,
+    accent: 'blue',
+    summary: '智能粘贴、编辑与预览本地文档',
+    keywords: 'md markdown 笔记 文档 管理 文件夹 预览 智能粘贴 富文本',
+    view: lazy(() => import('./features/markdown/Markdown'))
   },
   {
     id: 'text',
@@ -123,16 +160,6 @@ export const tools: Tool[] = [
     view: lazy(() => import('./features/Diff'))
   },
   {
-    id: 'regex',
-    title: '正则表达式',
-    group: 'string',
-    icon: Asterisk,
-    accent: 'purple',
-    summary: '功能待开发',
-    keywords: 'regex regexp 测试 匹配结果',
-    planned: true
-  },
-  {
     id: 'hash',
     title: '哈希计算',
     group: 'security',
@@ -143,23 +170,13 @@ export const tools: Tool[] = [
     view: lazy(() => import('./features/Hash'))
   },
   {
-    id: 'cipher',
-    title: '加解密',
-    group: 'security',
-    icon: LockKeyhole,
-    accent: 'orange',
-    summary: '功能待开发',
-    keywords: 'aes encrypt decrypt 文本加密与解密',
-    planned: true
-  },
-  {
     id: 'qr',
-    title: '二维码生成',
+    title: '二维码工具',
     group: 'generate',
     icon: QrCode,
     accent: 'cyan',
-    summary: '把链接或文本转为二维码',
-    keywords: 'qr qrcode erweima 网址 链接 文本 PNG 纠错',
+    summary: '生成二维码，或从图片解码',
+    keywords: 'qr qrcode erweima 二维码生成 解码 识别 扫码 解析 网址 链接 文本 图片 PNG SVG 纠错',
     view: lazy(() => import('./features/Qr'))
   },
   {
@@ -174,14 +191,13 @@ export const tools: Tool[] = [
   },
   {
     id: 'uuid',
-    title: 'UUID 生成',
+    title: 'ID 生成器',
     group: 'generate',
     icon: Fingerprint,
-    sidebarIcon: Command,
-    accent: 'pink',
-    summary: '批量生成唯一标识符',
-    keywords: 'guid random v4 shengcheng',
-    view: lazy(() => import('./features/Uuid'))
+    accent: 'purple',
+    summary: '单个或批量生成 UUID、NanoID 等 7 种 ID',
+    keywords: 'uuid生成器 guid random v4 v1 cuid2 ulid snowflake 雪花算法 mongodb objectid 唯一标识符 shengcheng',
+    view: lazy(() => import('./features/ids/IdGenerator'))
   },
   {
     id: 'adb',

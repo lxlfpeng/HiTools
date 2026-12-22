@@ -74,13 +74,12 @@ export function ToolNavigation({ route }: { route: string }) {
                       className="nav tool-item"
                       key={tool.id}
                       aria-label={tool.title}
-                      title={tool.title + (tool.view || tool.planned ? '' : '（待迁移）')}
+                      title={tool.title}
                       aria-current={route === tool.id ? 'page' : undefined}
                       onClick={() => go(tool.id)}
                     >
                       <Icon />
                       <span>{tool.title}</span>
-                      {!tool.view && !tool.planned && <small>待迁移</small>}
                     </button>
                   )
                 })}

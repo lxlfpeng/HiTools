@@ -1,7 +1,8 @@
 import { BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain } from 'electron'
 import { atomicWrite } from './atomic'
 import { readFile, lstat } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { basename, extname } from 'node:path'
+import { photoSizeLimit, photoTooLarge, type PhotoSelection } from '../shared/photo'
 
 export function installDocuments(getWindow: () => BrowserWindow | null) {
   let saving = false
@@ -13,7 +14,7 @@ export function installDocuments(getWindow: () => BrowserWindow | null) {
   ipcMain.handle('document:copy', (event, text: unknown) => {
     const win = sender(event.senderFrame)
     if (!win.isFocused() || typeof text !== 'string') throw new Error('Invalid clipboard request')
-    clipboard.writeText(text)
+    return clipboard.writeText(text)
   })
   ipcMain.handle('document:paste', (event) => {
     const win = sender(event.senderFrame)
@@ -43,6 +44,28 @@ export function installDocuments(getWindow: () => BrowserWindow | null) {
     const path = choice.filePaths[0]
     const text = await readText(win, path)
     if (text !== undefined) return { name: basename(path), text }
+  })
+
+  ipcMain.handle('document:photo', async (event): Promise<PhotoSelection | undefined> => {
+    const win = sender(event.senderFrame)
+    const choice = await dialog.showOpenDialog(win, {
+      properties: ['openFile'],
+      filters: [
+        { name: '照片', extensions: ['jpg', 'jpeg', 'heic', 'heif', 'png', 'webp', 'avif', 'tif', 'tiff'] }
+      ]
+    })
+    if (choice.canceled || win.isDestroyed()) return
+    const path = choice.filePaths[0]
+    try {
+      const stat = await lstat(path)
+      if (!stat.isFile()) return { error: '请选择普通图片文件。' }
+      if (stat.size > photoSizeLimit) return { error: photoTooLarge }
+      const data = await readFile(path)
+      if (data.length > photoSizeLimit) return { error: photoTooLarge }
+      return { name: basename(path), data }
+    } catch {
+      return { error: '无法读取图片，请确认文件存在且有读取权限。' }
+    }
   })
 
   // Only the main process holds the native path. A selection can be read once.
@@ -81,7 +104,8 @@ export function installDocuments(getWindow: () => BrowserWindow | null) {
   ipcMain.handle('document:save', async (event, text, name) => {
     const win = sender(event.senderFrame)
     if (typeof text !== 'string' || typeof name !== 'string') throw new Error('Invalid document')
-    return save(win, text, name, /\.json$/i.test(name) ? 'json' : undefined)
+    const extension = extname(name).slice(1).toLowerCase()
+    return save(win, text, name, extension === 'json' || extension === 'svg' ? extension : undefined)
   })
   ipcMain.handle('document:qr-png', async (event, action: unknown, data: unknown) => {
     const win = sender(event.senderFrame)
@@ -93,7 +117,12 @@ export function installDocuments(getWindow: () => BrowserWindow | null) {
     await clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })])
     return true
   })
-  async function save(win: BrowserWindow, data: string | Buffer, name: string, extension?: 'json' | 'png') {
+  async function save(
+    win: BrowserWindow,
+    data: string | Buffer,
+    name: string,
+    extension?: 'json' | 'png' | 'svg'
+  ) {
     if (saving) throw Error('正在保存文件，请稍后重试')
     saving = true
     try {
