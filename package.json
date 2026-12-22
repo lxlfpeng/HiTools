@@ -1,7 +1,7 @@
 {
   "name": "hitools-electron",
   "productName": "HiTools",
-  "version": "1.0.0-alpha.1",
+  "version": "1.0.0",
   "description": "HiTools 开发者工具箱",
   "author": "HiTools",
   "private": true,

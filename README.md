@@ -1,6 +1,6 @@
 # HiTools Electron
 
-独立的开发者桌面工具箱，当前版本为 1.0.0-alpha.1。项目沿用 HiTools 图标，源码、构建和偏好设置均与 Swing 工程分开。
+独立的开发者桌面工具箱，当前版本为 1.0.0。项目沿用 HiTools 图标，源码、构建和偏好设置均与 Swing 工程分开。
 
 ## 本地运行
 
@@ -18,7 +18,7 @@ npm run dev
 | `npm run build` | 构建主进程、预加载脚本及渲染界面至 out |
 | `npm run preview` | 运行已有的生产构建 |
 | `npm run test:smoke` | 构建后在临时配置目录运行 Electron 窗口测试，截图输出至 release |
-| `npm run test:screencast` | 构建后先运行 14 项投屏回归测试（主窗口关闭后重新激活仅限 macOS），再用模拟 ADB 端点验证视频、音频、静音时的有声录屏、无声录屏、反控、剪贴板、媒体保存、手动输入、拖放安装、保持唤醒、置顶记忆、多窗口、内嵌投屏、同步控制、操作回放、悬浮数据和重连身份校验（macOS / Linux）。设置 `HITOOLS_ADB_SERIAL` 可改用指定设备验证首帧、窗口置顶、内嵌投屏、坐标、性能和布局，需提前解锁设备。真机测试不发送按键或触摸 |
+| `npm run test:screencast` | 构建后先运行投屏回归测试（主窗口关闭后重新激活仅限 macOS），再用模拟 ADB 端点验证视频、音频、静音时的有声录屏、无声录屏、反控、剪贴板、媒体保存、手动输入、拖放安装、保持唤醒、置顶记忆、多窗口、内嵌投屏、同步控制、操作回放、悬浮数据和重连身份校验（macOS / Linux）。设置 `HITOOLS_ADB_SERIAL` 可改用指定设备验证首帧、窗口置顶、内嵌投屏、坐标、性能和布局，需提前解锁设备。真机测试不发送按键或触摸 |
 | `npm run test:screencast:soak` | 模拟连续视频和延迟控制连接，默认开关 10 轮，最后一轮持续 120 秒。可通过 `CAST_CYCLES` 和 `CAST_SECONDS` 调整。指定 `HITOOLS_ADB_SERIAL` 时只运行一轮真机监测，不做反控 |
 | `node tests/screencastPair.mjs emulator-5650 emulator-5652` | 构建后在两台已解锁的临时模拟器上测试同步控制和停止。将参数替换成测试模拟器的实际序列号，会打开系统设置并发送主页键 |
 | `node tests/screencastPair.mjs 序列号一 序列号二 --observe` | 构建后仅验证两台同方向设备的画面能否并行保持 30 秒，以及能否识别同步目标。不启用同步或发送按键、触摸 |
@@ -34,7 +34,11 @@ npm run dev
 | `npm run pack` | 构建当前平台的应用目录 |
 | `npm run dist` | 构建安装包至 release |
 
-macOS 包名为 HiTools Electron，使用本地临时签名。公开分发前需要另行配置开发者签名和公证。Windows、Linux 仅预设打包目标，尚未验证。
+## 下载安装与发布
+
+[下载最新正式版](https://github.com/lxlfpeng/HiTools/releases/latest)。macOS 提供 Apple 芯片和 Intel 两种 DMG，Windows x64 提供安装程序，Linux x64 提供 AppImage。可用发布页上的 `SHA256SUMS.txt` 校验文件。macOS 应用使用本地临时签名，未做 Apple 公证。Windows 安装程序未配置发布者签名。
+
+发布前同步更新 `package.json`、锁文件和本文版本号，并可在 `docs/releases/vX.Y.Z.md` 编写发布说明。推送与应用版本一致的正式版标签 `vX.Y.Z` 后，[GitHub Actions](https://github.com/lxlfpeng/HiTools/actions/workflows/release.yml) 会运行检查并构建四个安装包。全部成功后，工作流创建 GitHub Release 并标为 Latest。仅在 main 上修改工作流或手动选择分支运行时只构建，不发布。
 
 ## 界面与工具
 
