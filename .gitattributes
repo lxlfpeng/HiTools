@@ -1,0 +1,2 @@
+# The digest in manifest.json covers the exact UTF-8 bytes, even on Windows.
+build/apk-rules/catalog.json -text

@@ -11,6 +11,9 @@ import {
   sourceVersion,
   transferHistory
 } from './files'
+import { createHash } from 'node:crypto'
+import { apkVersions } from './apkTransfer'
+import { analysisReader } from './apkReader'
 import { applyPackageAction, clearCachedUsage, runPackageBatch } from './packageActions'
 import { packageService } from './apps'
 import { recordScreen, stopRecording, saveRecording, recordingInProgress } from './recording'
@@ -43,6 +46,7 @@ import {
 import { client, defaultAdb, deviceAt, isPng, run } from './client'
 import type {
   AdbAction,
+  InstalledApp,
   AdbResults,
   Device,
   LogcatEntry,
@@ -91,8 +95,16 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     getWindow()?.webContents.send('adb:recording', { state: 'library', clips: recordings() })
   )
   const streams = new Map<string, Stream & { serial: string }>()
+  const apkReader = analysisReader()
+  // Statistics must not invalidate an application-management selection or a
+  // confirmed batch while it refreshes the full package inventory.
+  const scanLists = new Map<string, { user: string; ids: Map<string, string | undefined> }>()
+  const scanReader = analysisReader()
   function forget(serial: string) {
     casts.detach(serial)
+    scanLists.delete(serial)
+    scanReader.disconnect(serial)
+    apkReader.disconnect(serial)
     states.delete(serial)
     clearTransfers(serial)
     closePackages(serial)
@@ -124,6 +136,9 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     proc?.kill()
   }
   function reset() {
+    apkReader.cancel()
+    scanReader.cancel()
+    scanLists.clear()
     serverGeneration++
     scanGeneration++
     for (const serial of services.keys()) closePackages(serial)
@@ -274,12 +289,12 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     // Resolve the path before reading metadata. The transfer rechecks it before and after pull.
     assertPackage(pkg)
     await adb.checkUser(user)
-    const remote = await adb.apk(pkg, user)
+    const paths = await adb.apks(pkg, user)
     const info = await readPackage(adb, serial, user, pkg)
     // The inventory has already changed, even if the picker is subsequently cancelled.
     if (!win.isDestroyed()) win.webContents.send('adb:package-update', { serial, user, id: pkg, app: info })
     if (!info) throw Error('未找到应用，请刷新列表后重试')
-    return transfers.exportApk(remote, info, user, folder)
+    return transfers.exportApk(paths, info, user, folder)
   }
 
   async function request(
@@ -633,6 +648,67 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
           })
         })
       }
+      case 'scanApps': {
+        if (!session?.sessionId) throw Error('设备连接已变化')
+        const user = await adb.currentUser()
+        const list = await serviceFor(serial, adb).read(
+          'all',
+          user,
+          cachedPackages(serial, user) ?? new Map()
+        )
+        await adb.checkUser(user)
+        const rows = list.map(({ id, key, label, version, system, icon, defaultIcon }) => ({
+          id,
+          key,
+          label,
+          version,
+          system,
+          icon: defaultIcon ? undefined : icon
+        }))
+        scanLists.set(serial, { user, ids: new Map(rows.map((r) => [r.id, r.key])) })
+        const deviceKey = createHash('sha256')
+          .update(JSON.stringify([serial, session.hardware, session.model, user]))
+          .digest('hex')
+        return { user, deviceKey, sessionId: session.sessionId, rows }
+      }
+      case 'scanFeatures':
+      case 'scanCheck': {
+        const list = scanLists.get(serial)
+        if (
+          !list ||
+          !session ||
+          String(session.sessionId) !== listedVersion ||
+          list.user !== arg ||
+          (await adb.currentUser()) !== arg
+        )
+          throw Error('设备或 Android 用户已变化，请重新扫描')
+        if (action === 'scanFeatures') {
+          if (value.length > 8192) throw Error('快速扫描请求过长')
+          const ids = JSON.parse(value)
+          if (
+            !Array.isArray(ids) ||
+            !ids.length ||
+            ids.length > 8 ||
+            new Set(ids).size !== ids.length ||
+            !ids.every((id) => typeof id === 'string' && packageId.test(id) && list.ids.has(id))
+          )
+            throw Error('无效的快速扫描应用列表')
+          const rows = await serviceFor(serial, adb).features(arg, ids, list.ids)
+          await adb.checkUser(arg)
+          if (scanLists.get(serial) !== list) throw Error('应用列表已变化，请重新扫描')
+          return rows
+        }
+        if (!value) return ''
+        // Restricted phones may supply only package IDs. Validate every split
+        // before reusing a result when there is no package-manager revision.
+        if (!list.ids.has(value)) throw Error('应用列表已变化')
+        assertPackage(value)
+        const paths = await adb.apks(value, arg)
+        const versions = await apkVersions(adb, paths)
+        return createHash('sha256')
+          .update(JSON.stringify([paths, versions]))
+          .digest('hex')
+      }
       case 'appUser':
         return adb.currentUser()
       case 'app':
@@ -776,6 +852,27 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     const win = getWindow()
     return win && e.senderFrame === win.webContents.mainFrame ? win : null
   }
+  ipcMain.handle('adb:apk-read', (event, id: string, source?: InstalledApp) => {
+    const win = valid(event)
+    if (!win || typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw Error('无效的分析请求')
+    if (!source) return scanReader.owns(id) ? scanReader.next(id) : apkReader.next(id)
+    const { serial, sessionId, user, pkg } = source
+    const stats = source.origin === 'stats'
+    const scan = scanLists.get(serial)
+    const allowed = stats ? scan?.user === user && scan.ids.has(pkg) : cachedPackages(serial, user)?.has(pkg)
+    if (!Number.isSafeInteger(sessionId) || states.get(serial)?.sessionId !== sessionId || !allowed)
+      throw Error('设备或应用列表已变化，请重新选择应用')
+    assertPackage(pkg)
+    return (stats ? scanReader : apkReader).start(id, source, target(serial, true), (stage) => {
+      if (!win.isDestroyed()) win.webContents.send('adb:apk-progress', id, stage)
+    })
+  })
+  ipcMain.on('adb:apk-cancel', (event, id: string) => {
+    if (valid(event) && typeof id === 'string') {
+      apkReader.cancel(id)
+      scanReader.cancel(id)
+    }
+  })
   ipcMain.handle('adb:packages', (e, serial: string, user: string, action: PackageAction, ids: string[]) => {
     const win = valid(e)
     const inventory = cachedPackages(serial, user)

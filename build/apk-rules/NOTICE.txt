@@ -1,0 +1,24 @@
+HiTools APK analysis
+Parser and SDK matcher from LibChecker/tgbot (Apache-2.0)
+https://github.com/LibChecker/tgbot/tree/37ec2548775dc7c4ae4545fea44b8b4e9e21ec48/packages/shared
+Rules, descriptions and icons from LibChecker/LibChecker-Rules (Apache-2.0)
+https://github.com/LibChecker/LibChecker-Rules
+The generated rule modules were converted to a JSON data pack for HiTools.
+For the exact data revision and digest see manifest.json. See icon-attribution.md for fallback icons.
+The two fallback icons are covered by the Apache-2.0 text in rules-LICENSE.
+
+HiTools modified vendor/libchecker/apk.js to expose ZIP and DEX inspection hooks
+and reuse base resources and native libraries in split APK containers.
+Packing and environment feature data converted from moyuwa/ApkCheckPack,
+pkg/pack/data.go and pkg/anti/data.go. See pack.json and anti.json for revisions.
+https://github.com/moyuwa/ApkCheckPack
+The Apache-2.0 licenses above do not cover ApkCheckPack. Confirm permission before redistribution.
+
+Android platform permission labels and descriptions
+Copyright 2006 The Android Open Source Project. Apache License 2.0 (see rules-LICENSE).
+Converted from Android SDK Platform 36, AndroidManifest.xml and
+data/res/values-zh-rCN/strings.xml. HiTools adds usage notes and sensitivity labels.
+
+ZIP archive handling
+HiTools bundles yazl and buffer-crc32 for APKS export, and yauzl and pend for
+rule updates. See zip-LICENSES.txt for the MIT notices and exact versions.

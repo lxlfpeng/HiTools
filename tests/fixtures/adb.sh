@@ -90,6 +90,16 @@ case "$1" in
     echo Success ;;
   pull)
     case "$3" in "$PWD/"*) ;; *) exit 2 ;; esac
+    if [ -f installed-paths ]; then
+      if [ -e wait-apk ]; then touch pulling-apk; while [ -e wait-apk ]; do sleep 0.02; done; fi
+      case "$2" in
+        /data/app/dev.b/base.apk) cat installed-other > "$3"; exit 0 ;;
+        /data/app/dev.a/base.apk) cat installed-base > "$3"; exit 0 ;;
+        /data/app/dev.a/split_config.en.apk)
+          if [ -e fail-apk ]; then exit 1; fi
+          cat installed-split > "$3"; exit 0 ;;
+      esac
+    fi
     if [ -e reused ]; then printf otherphone > "$3"; exit 0; fi
     if [ -e apk-update-on-pull ]; then touch updated-path; fi
     if [ -e change-on-pull ]; then touch new-inode; fi
@@ -165,6 +175,13 @@ case "$1" in
         cat movie.mp4
         if [ -e fail-final ]; then touch probe-error; fi
         if [ -e late-exit ]; then exit 1; fi ;;
+      "stat -Lc '%f|%s|%Y|%d:%i:%y:%z' '/data/app/dev.b/base.apk'")
+        echo "81a4|$(wc -c < installed-other | tr -d ' ')|20|1:20:20:20" ;;
+      "stat -Lc '%f|%s|%Y|%d:%i:%y:%z' '/data/app/dev.a/base.apk'"*)
+        echo "81a4|$(wc -c < installed-base | tr -d ' ')|20|1:17:20:20"
+        inode=18
+        if [ -e new-inode ]; then inode=19; fi
+        case "$3" in *split_config*) echo "81a4|$(wc -c < installed-split | tr -d ' ')|20|1:$inode:20:20" ;; esac ;;
       "stat -Lc '%f|%s|%Y|%d:%i:%y:%z' '/link.txt'")
         if [ -e target-changed ]; then echo '81b4|10|20|1:35:20:20'
         else echo '81b4|10|20|1:34:20:20'; fi ;;
@@ -243,6 +260,18 @@ case "$1" in
           : > known-keys
           while IFS= read -r key && [ -n "$key" ]; do echo "$key" >> known-keys; done
           if [ -e service-error ]; then exit 1; fi
+          if [ "$filter" = '@features' ]; then
+            if [ ! -f fast-rows ]; then echo "ERROR $owner"; continue; fi
+            if [ -f hold-features ]; then
+              if grep -Fqx "$(cat hold-features)" known-keys; then
+                while [ -f hold-features ]; do sleep 0.02; done
+              fi
+              sleep 0.2
+            fi
+            while read -r pkg; do grep -F '"id":"'"$pkg"'"' fast-rows; done < known-keys
+            echo "END $owner"
+            continue
+          fi
           if [ -f freeze-list ]; then echo "FREEZE $owner $(cat freeze-list)"; fi
           if [ -e packages ]; then
             cat packages > rows
@@ -256,7 +285,7 @@ case "$1" in
               mv next-rows rows
             fi
           done
-          cat rows
+          if [ -e fast-rows ]; then sed 's/"enabled":true/"enabled":true,"key":"test-rev"/' rows; else cat rows; fi
           if [ -e packages ]; then
             delay_if_requested
             echo 'APP {"id":"dev.last","label":"Last","enabled":true,"system":false}'
@@ -288,7 +317,9 @@ case "$1" in
       'dumpsys package '*) delay_if_requested; echo "details for $3" ;;
       'settings put system font_scale '*) echo "$3" >> mutations ;;
       'pm path '*)
-        if [ -f updated-path ]; then echo 'package:/data/app/updated/base.apk'
+        if [ -f installed-other ] && [ "${3##* }" = dev.b ]; then echo 'package:/data/app/dev.b/base.apk'
+        elif [ -f installed-paths ]; then cat installed-paths
+        elif [ -f updated-path ]; then echo 'package:/data/app/updated/base.apk'
         else echo 'package:/data/app/dev.a/base.apk'; fi ;;
       'stat -Lc %s '*/base.apk*) echo 10 ;;
       'top -b '*) if [ -f top ]; then cat top; else exit 1; fi ;;

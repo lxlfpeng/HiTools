@@ -60,7 +60,9 @@ try {
   const group = side('JSON 工具')
   assert.equal(await group.getAttribute('aria-expanded'), 'true')
   assert.equal(await nav.getByRole('button', { expanded: true }).count(), 6)
-  assert.equal(await page.locator('.card').count(), 13)
+  assert.equal(await page.locator('.card').count(), 15)
+  assert.ok(await entry('应用统计').isVisible())
+  assert.ok(await side('应用统计').isVisible())
   await group.click()
   assert.equal(await side('JSON 格式化').isVisible(), false)
   assert.ok(await side('时间戳转换').isVisible())
@@ -235,6 +237,15 @@ try {
     await again.getByRole('button', { name: '开发工具', exact: true }).getAttribute('aria-expanded'),
     'false'
   )
+  await again.getByRole('navigation').getByRole('button', { name: 'APK 分析', exact: true }).click()
+  const apk = again.locator('.apk-page')
+  await apk.getByRole('button', { name: '选择安装包' }).waitFor()
+  await apk.locator('input[type=file]').setInputFiles({
+    name: 'invalid.apk',
+    mimeType: 'application/vnd.android.package-archive',
+    buffer: Buffer.from('invalid')
+  })
+  await apk.getByRole('alert').filter({ hasText: '无法解析安装包' }).waitFor()
   await again.getByRole('navigation').getByRole('button', { name: 'ADB 管理', exact: true }).click()
   await again.getByRole('tab', { name: '概览', selected: true }).waitFor()
   assert.equal(await again.locator('.adb [role=tab]').count(), 10)

@@ -8,6 +8,7 @@ declare global {
   }
 }
 interface State {
+  pendingApk?: import('../../shared/adb').InstalledApp
   pendingJson?: string
   notice?: { title: string; description: string }
   sessionError?: boolean

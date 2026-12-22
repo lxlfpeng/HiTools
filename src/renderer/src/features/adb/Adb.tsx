@@ -283,7 +283,7 @@ export default function Adb() {
             <Panels
               key={JSON.stringify([path, serial, device.sessionId])}
               serial={serial}
-              sessionId={device.sessionId!}
+              sessionId={device.sessionId}
               tab={tab}
               visible={visible}
               controls={{ busy, action }}
@@ -362,14 +362,14 @@ export default function Adb() {
 }
 
 function Panels({
-  sessionId,
   serial,
+  sessionId,
   tab,
   visible,
   controls
 }: {
   serial: string
-  sessionId: number
+  sessionId?: number
   tab: Page
   visible: boolean
   controls: OverviewControls
@@ -384,8 +384,9 @@ function Panels({
         const View = name === '概览' ? null : pages[name]
         return (
           <div role="tabpanel" aria-label={name} key={name} hidden={name !== tab}>
-            <Target.Provider value={{ serial, active: visible && tab === name }}>
+            <Target.Provider value={{ serial, sessionId, active: visible && tab === name }}>
               {name === '投屏' ? (
+                sessionId !== undefined &&
                 visible &&
                 tab === name && (
                   <Suspense fallback={null}>

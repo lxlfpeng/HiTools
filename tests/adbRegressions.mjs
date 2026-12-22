@@ -100,6 +100,11 @@ beforeEach(async () => {
     'change-on-pull',
     'updated-path',
     'apk-update-on-pull',
+    'installed-paths',
+    'installed-other',
+    'fail-apk',
+    'wait-apk',
+    'pulling-apk',
     'wifi-delay',
     'read-error',
     'swap-wireless',
@@ -3552,4 +3557,824 @@ test('switch profile with same foreground package while sampling', async () => {
   await write('user', '10')
   await write('packages', 'APP {"id":"dev.a","label":"OtherProfile","enabled":true,"system":false}\n')
   await text('FPS OtherProfile').waitFor()
+})
+
+// adb-manifest.b64 is the binary XML produced by aapt2 link for
+// <manifest package="dev.a"><application/></manifest>. No Android SDK needed here.
+async function installedFixture(split = true, dual = false) {
+  const { ZipFile } = await import('yazl')
+  const { buffer } = await import('node:stream/consumers')
+  const manifest = Buffer.from(
+    await readFile(new URL('./fixtures/adb-manifest.b64', import.meta.url), 'utf8'),
+    'base64'
+  )
+  for (const name of dual ? ['base', 'split', 'other'] : ['base', 'split']) {
+    const zip = new ZipFile()
+    const xml = Buffer.from(manifest)
+    if (name === 'other') xml.write('dev.b', xml.indexOf(Buffer.from('dev.a', 'utf16le')), 'utf16le')
+    zip.addBuffer(xml, 'AndroidManifest.xml')
+    if (dual) {
+      zip.addBuffer(
+        Buffer.from('sample'),
+        'lib/' + (name === 'split' ? 'x86' : 'arm64-v8a') + '/libmarsxlog.so'
+      )
+      if (name === 'split') zip.addBuffer(Buffer.from('sample'), 'lib/x86/libhitoolsdemo.so')
+    }
+    if (name === 'split') zip.addBuffer(Buffer.from('marker'), 'assets/jiagu_data.bin')
+    zip.end()
+    await write('installed-' + name, await buffer(zip.outputStream))
+  }
+  await write(
+    'installed-paths',
+    'package:/data/app/dev.a/base.apk\n' + (split ? 'package:/data/app/dev.a/split_config.en.apk\n' : '')
+  )
+}
+test('ADB APK analysis from the menu includes a split-only marker and returns to the selected app', async () => {
+  await installedFixture()
+  await tab('应用')
+  await selectFirst()
+  await text('First').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '分析应用' }).click()
+  const view = page.locator('.apk-page:visible')
+  await view.getByText(/共 2 个 APK/).waitFor()
+  await view.getByRole('tab', { name: '加固检测' }).click()
+  await view.getByText('apktoolplus', { exact: true }).waitFor()
+  await view.getByText(/split_config.en.apk \/ assets/).waitFor()
+  await view.getByRole('button', { name: '返回应用列表' }).click()
+  await panel
+    .getByRole('status')
+    .getByText(/dev\.a/)
+    .waitFor()
+  await installedFixture(false)
+  await button('分析应用').click()
+  await view.locator('.apk-footer').getByText('dev.a.apk', { exact: true }).waitFor()
+  assert.equal(await view.getByText(/共 2 个 APK/).count(), 0)
+  assert.equal(
+    (await readdir(dir)).some((n) => n.startsWith('.hitools-apk-')),
+    false
+  )
+})
+test('ADB APK split export publishes one complete archive and keeps an existing file on failure', async () => {
+  await installedFixture()
+  await saveToOutput()
+  const result = await run('review', 'exportApk', 'dev.a', '0')
+  assert.match(result, /2 个 APK/)
+  const { fromBufferPromise } = await import('yauzl')
+  const { buffer } = await import('node:stream/consumers')
+  const zip = await fromBufferPromise(await readFile(file('output')))
+  assert.equal(zip.entryCount, 2)
+  for await (const e of zip.eachEntry()) {
+    const expected = e.fileName === 'base.apk' ? 'installed-base' : 'installed-split'
+    assert.deepEqual(await buffer(await zip.openReadStreamPromise(e)), await readFile(file(expected)))
+  }
+  zip.close()
+  await write('output', 'previous')
+  await write('fail-apk')
+  await assert.rejects(run('review', 'exportApk', 'dev.a', '0'))
+  assert.equal(await read('output'), 'previous')
+  assert.equal(
+    (await readdir(dir)).some((n) => n.startsWith('.hitools-')),
+    false
+  )
+})
+test('ADB APK cancellation stops extraction and multi-selection cannot start analysis', async () => {
+  await installedFixture()
+  await selectPair()
+  assert.ok(await button('分析应用').isDisabled())
+  await text('First').click()
+  await write('wait-apk')
+  try {
+    await button('分析应用').click()
+    await until(async () => (await readdir(dir)).includes('pulling-apk'))
+    await page.getByRole('button', { name: '取消分析' }).click()
+    await page.getByText('选择安装包', { exact: true }).waitFor()
+    await until(async () => !(await readdir(dir)).some((n) => n.startsWith('.hitools-apk-')))
+    assert.doesNotMatch(await read('commands'), /^pull .*split_config/m)
+    await page.getByRole('button', { name: '返回应用列表', exact: true }).click({ timeout: 1800 })
+    await text('First').waitFor()
+  } finally {
+    await rm(file('wait-apk'), { force: true })
+  }
+})
+
+test('ADB APK split replacement with identical paths and size during the picker aborts before pull', async () => {
+  await installedFixture()
+  await app.evaluate(({ dialog }, dir) => {
+    globalThis.beforePicker = dialog.showSaveDialog
+    dialog.showSaveDialog = async (_, options) => {
+      globalThis.splitName = options.defaultPath
+      process.getBuiltinModule('node:fs').writeFileSync(dir + '/new-inode', '')
+      return { canceled: false, filePath: dir + '/output' }
+    }
+  }, dir)
+  try {
+    await assert.rejects(run('review', 'exportApk', 'dev.a', '0'), /变化/)
+    assert.equal(await app.evaluate(() => globalThis.splitName), 'First-dev.a-1.0.apks')
+    assert.doesNotMatch(await read('commands'), /^pull /m)
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showSaveDialog = globalThis.beforePicker
+      delete globalThis.beforePicker
+      delete globalThis.splitName
+    })
+  }
+})
+test('ADB APK list view refuses a stale session and displays a retryable transfer error', async () => {
+  await installedFixture()
+  await tab('应用')
+  await text('First').waitFor()
+  await panel.getByTitle('列表视图').click()
+  await assert.rejects(
+    page.evaluate(() =>
+      window.desktop.adb.readApk(crypto.randomUUID(), {
+        serial: 'review',
+        user: '0',
+        pkg: 'dev.a',
+        sessionId: -1
+      })
+    ),
+    /列表已变化/
+  )
+  assert.doesNotMatch(await read('commands'), /^pull /m)
+  await write('fail-apk')
+  await text('dev.a').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '分析应用' }).click()
+  await page.locator('.apk-page:visible [role=alert]').waitFor()
+  await page.getByRole('button', { name: '返回应用列表' }).click()
+  await text('dev.a').waitFor()
+  assert.equal(
+    (await readdir(dir)).some((n) => n.startsWith('.hitools-apk-')),
+    false
+  )
+})
+
+test('device statistics isolates failures, reuses unchanged splits and links to APK details', async () => {
+  await installedFixture()
+  await nav('应用统计')
+  const stats = page.locator('.app-stats:visible')
+  await stats.getByLabel('扫描模式', { exact: true }).selectOption('full')
+  const click = (name) => stats.getByRole('button', { name, exact: true }).click()
+  await click('开始扫描')
+  await stats.getByText('扫描完成', { exact: true }).waitFor({ timeout: 14000 })
+  await stats.getByText('失败 1', { exact: true }).waitFor()
+  await click('加固检测')
+  await click('apktoolplus 1 100%')
+  await stats.getByText('dev.a', { exact: true }).click()
+  await click('查看 APK 详情')
+  await page
+    .locator('.apk-page:visible')
+    .getByText(/共 2 个 APK/)
+    .waitFor()
+  await page.getByRole('button', { name: '返回应用统计' }).click()
+  await write('commands')
+  await click('增量扫描')
+  await stats.getByText('缓存 1', { exact: true }).waitFor()
+  await stats.getByText('扫描完成', { exact: true }).waitFor()
+  assert.equal(
+    (await read('commands')).split('\n').filter((l) => l.includes('pull ') && l.includes('base.apk')).length,
+    1
+  )
+  await click('清除缓存')
+  await dialog().getByText('确定', { exact: true }).click()
+  await stats.getByRole('button', { name: '开始扫描' }).waitFor()
+})
+
+async function statsFixture() {
+  await installedFixture(true, true)
+  await nav('应用统计')
+  const root = page.locator('.app-stats:visible')
+  await root.getByLabel('扫描模式', { exact: true }).selectOption('full')
+  const click = (name) => root.getByRole('button', { name, exact: true }).click()
+  const finish = () => root.getByText('扫描完成', { exact: true }).waitFor({ timeout: 12000 })
+  const scope = (mode) => root.getByLabel('扫描范围').selectOption(mode)
+  return { root, click, finish, scope }
+}
+test('device statistics counts a shared SDK once per app, rematches local rules and exports membership', async () => {
+  const { root, click, finish, scope } = await statsFixture()
+  await click('开始扫描')
+  await finish()
+  await click('Mars 2 100%')
+  assert.deepEqual(await root.locator('.stat-package strong').allTextContents(), ['First', 'Second'])
+  const search = root.getByRole('searchbox')
+  await search.fill('dev.b')
+  await click('Mars 2 100%')
+  assert.deepEqual(await root.locator('.stat-package strong').allTextContents(), ['Second'])
+  await search.fill('')
+  const saveRules = (rules) =>
+    page.evaluate(async (rules) => {
+      const api = window.desktop.manageApkRules
+      const { center } = await api({ op: 'list' })
+      return (await api({ op: 'save', rules, customId: center.customId })).error
+    }, rules)
+  try {
+    assert.equal(await saveRules([{ type: 0, name: 'libhitoolsdemo.so', label: 'Demo SDK' }]), undefined)
+    await write('commands')
+    await click('增量扫描')
+    await finish()
+    await root.getByText('重匹配 2', { exact: true }).waitFor()
+    assert.doesNotMatch(await read('commands'), /^pull /m)
+    await click('Demo SDK 1 50%')
+    await root.locator('.stat-list .stat-group').filter({ hasText: 'Demo SDK' }).locator('svg').waitFor()
+    await root.locator('.stat-list .stat-group').filter({ hasText: 'Mars' }).locator('img').waitFor()
+    assert.deepEqual(await root.locator('.stat-package strong').allTextContents(), ['First'])
+    await click('Mars 2 100%')
+    if (process.env.HITOOLS_STATS_SCREENSHOT)
+      await page.screenshot({ path: process.env.HITOOLS_STATS_SCREENSHOT, scale: 'css' })
+    await app.evaluate(({ dialog }, dir) => {
+      dialog.showSaveDialog = async (_, options) => ({
+        canceled: false,
+        filePath: dir + '/' + options.defaultPath
+      })
+    }, dir)
+    await click('导出 JSON')
+    await until(async () => (await readdir(dir)).includes('app-stats.json'))
+    assert.deepEqual(JSON.parse(await read('app-stats.json')).groups.sdk[0].apps, ['dev.a', 'dev.b'])
+    await click('导出 CSV')
+    await until(async () => (await readdir(dir)).includes('app-stats.csv'))
+    assert.match(await read('app-stats.csv'), /Demo SDK.*50%.*dev.a/)
+    await scope('manual')
+    await dialog()
+      .getByText(/First dev.a/)
+      .click()
+    await dialog().getByText('确定', { exact: true }).click()
+    await write('new-inode')
+    await write('commands')
+    await click('开始扫描')
+    await finish()
+    await click('Mars 1 100%')
+    assert.match(await read('commands'), /^pull .*split_config/m)
+    assert.doesNotMatch(await read('commands'), /^pull .*dev.b/m)
+  } finally {
+    await saveRules([])
+  }
+})
+test('device statistics pauses, rejects profile changes, resumes after reconnect and cancels active pulls', async () => {
+  const { root, click, finish } = await statsFixture()
+  await click('清除缓存')
+  await dialog().getByText('确定', { exact: true }).click()
+  try {
+    await write('wait-apk')
+    await click('开始扫描')
+    await until(async () => (await readdir(dir)).includes('pulling-apk'))
+    await click('暂停')
+    await root.getByText('已暂停', { exact: true }).waitFor()
+    await write('user', '10')
+    await click('继续扫描')
+    await root.getByText('扫描中断', { exact: true }).waitFor()
+    assert.match(await root.getByRole('alert').innerText(), /Android 用户/)
+    await write('user', '0')
+    await rm(file('pulling-apk'))
+    await click('继续扫描')
+    await until(async () => (await readdir(dir)).includes('pulling-apk'))
+    await write('reused')
+    await rm(file('wait-apk'))
+    await root.getByText('扫描中断', { exact: true }).waitFor()
+    await rm(file('reused'))
+    await click('刷新设备')
+    await click('继续扫描')
+    await finish()
+    await click('Mars 2 100%')
+    await write('new-inode')
+    await rm(file('pulling-apk'))
+    await write('wait-apk')
+    await click('增量扫描')
+    await until(async () => (await readdir(dir)).includes('pulling-apk'))
+    await click('取消')
+    await root.getByText('已取消', { exact: true }).waitFor()
+    await until(async () => !(await readdir(dir)).some((n) => n.startsWith('.hitools-apk-')))
+  } finally {
+    await rm(file('wait-apk'), { force: true })
+  }
+})
+
+test('device statistics defaults to user apps and explains both modes without changing the scan', async () => {
+  await installedFixture(true, true)
+  await nav('应用统计')
+  const root = page.locator('.app-stats:visible')
+  const mode = root.getByLabel('扫描模式', { exact: true })
+  const scope = root.getByLabel('扫描范围')
+  assert.equal(await scope.inputValue(), 'user')
+  assert.equal(await mode.inputValue(), 'quick')
+  const hint = root.getByRole('status')
+  assert.match(await hint.innerText(), /快速扫描.*SDK/)
+  await mode.selectOption('full')
+  assert.match(await hint.innerText(), /完整扫描.*加固/)
+  await root.getByRole('button', { name: '开始扫描' }).click()
+  await root.getByText('扫描完成', { exact: true }).waitFor({ timeout: 12000 })
+  await root.getByRole('button', { name: 'Mars 2 100%' }).click()
+  const trigger = root.getByRole('button', { name: '扫描模式说明' })
+  await trigger.click()
+  const help = root.getByRole('region', { name: '扫描模式对比' })
+  assert.match(await help.innerText(), /快速扫描[\s\S]*不传输.*APK/)
+  assert.match(await help.innerText(), /完整扫描[\s\S]*DEX[\s\S]*加固/)
+  const buttonBox = await trigger.boundingBox()
+  const panelBox = await help.boundingBox()
+  assert.ok(panelBox.x >= 0 && panelBox.y >= buttonBox.y + buttonBox.height)
+  await page.keyboard.press('Escape')
+  await help.waitFor({ state: 'hidden' })
+  assert.equal(await mode.inputValue(), 'full')
+  assert.deepEqual(await root.locator('.stat-package strong').allTextContents(), ['First', 'Second'])
+})
+
+test('device statistics keeps the original scope and filtered results when the picker is dismissed', async () => {
+  const { root, click, finish, scope } = await statsFixture()
+  await scope('all')
+  await click('开始扫描')
+  await finish()
+  await root.getByRole('searchbox').fill('dev.b')
+  await click('Mars 2 100%')
+  for (const action of ['取消', '关闭', 'Escape']) {
+    await scope('manual')
+    await dialog()
+      .getByText(/First dev.a/)
+      .click()
+    if (action === 'Escape') await page.keyboard.press('Escape')
+    else await dialog().getByRole('button', { name: action }).click()
+    await dialog().waitFor({ state: 'hidden' })
+    assert.equal(await root.getByLabel('扫描范围').inputValue(), 'all')
+    assert.equal(await root.getByRole('searchbox').inputValue(), 'dev.b')
+    assert.deepEqual(await root.locator('.stat-package strong').allTextContents(), ['Second'])
+  }
+})
+
+test('device statistics prevents empty manual selections and preserves an unchanged selection', async () => {
+  const { root, click, finish, scope } = await statsFixture()
+  await scope('manual')
+  const ok = dialog().getByRole('button', { name: '确定' })
+  assert.ok(await ok.isDisabled())
+  await dialog()
+    .getByText(/First dev.a/)
+    .click()
+  await ok.click()
+  await click('开始扫描')
+  await finish()
+  await click('Mars 1 100%')
+  await click('选择应用 (1)')
+  await dialog().getByText('清空', { exact: true }).click()
+  assert.ok(await ok.isDisabled())
+  await dialog().getByText('取消', { exact: true }).click()
+  await click('选择应用 (1)')
+  await ok.click()
+  assert.deepEqual(await root.locator('.stat-package strong').allTextContents(), ['First'])
+  await click('清除缓存')
+  await dialog().getByRole('button', { name: '确定' }).click()
+  await root.getByRole('button', { name: '开始扫描' }).waitFor()
+  assert.equal(await root.getByLabel('扫描范围').inputValue(), 'user')
+})
+
+test('device statistics quick scan batches manifest and split libraries without pulling APKs, filters categories and isolates caches', async () => {
+  await installedFixture(true, true)
+  const manifest = (await readFile(new URL('./fixtures/adb-manifest.b64', import.meta.url), 'utf8')).trim()
+  const b = Buffer.from(manifest, 'base64')
+  b.write('dev.b', b.indexOf(Buffer.from('dev.a', 'utf16le')), 'utf16le')
+  await write(
+    'fast-rows',
+    [
+      {
+        id: 'dev.a',
+        manifest,
+        libraries: ['lib/x86/libmmkv.so', 'lib/arm64-v8a/libmmkv.so', 'lib/x86/libFirebaseCppMessaging.so']
+      },
+      { id: 'dev.b', manifest: b.toString('base64'), libraries: ['lib/x86/libmmkv.so'] }
+    ]
+      .map((r) => 'FAST ' + JSON.stringify({ ...r, key: 'test-rev' }))
+      .join('\n') + '\n'
+  )
+  try {
+    await nav('应用统计')
+    const stats = page.locator('.app-stats:visible')
+    const click = (name) => stats.getByRole('button', { name, exact: true }).click()
+    const finish = () => stats.getByText('扫描完成', { exact: true }).waitFor({ timeout: 15000 })
+    assert.equal(await stats.getByLabel('扫描模式', { exact: true }).inputValue(), 'quick')
+    await click('开始扫描')
+    await finish()
+    assert.doesNotMatch(await read('commands'), /^pull /m)
+    assert.equal((await read('commands')).split('query 0 @features').length, 2)
+    await click('MMKV 2 100%')
+    assert.equal(await stats.getByText('加固检测', { exact: true }).count(), 0)
+    await stats.getByLabel('SDK 分类').selectOption('推送')
+    assert.equal(await stats.locator('.stat-group').count(), 1)
+    await stats
+      .locator('.stat-columns')
+      .getByText(/覆盖 1 个应用 · 50%/)
+      .waitFor()
+    await stats.getByRole('searchbox').fill('FCM')
+    await click('Firebase Cloud Messaging 1 50%')
+    assert.deepEqual(await stats.locator('.stat-package strong').allTextContents(), ['First'])
+    await write('commands')
+    await click('增量扫描')
+    await finish()
+    await stats.getByText('缓存 2', { exact: true }).waitFor()
+    assert.doesNotMatch(await read('commands'), /@features|^pull /m)
+    await stats.getByLabel('扫描模式', { exact: true }).selectOption('full')
+    await click('开始扫描')
+    await finish()
+    await click('Mars 2 100%')
+    assert.match(await read('commands'), /^pull /m)
+  } finally {
+    await rm(file('fast-rows'), { force: true })
+  }
+})
+
+test('device statistics shows matched and fallback icons across views, cache hits and rematches', async () => {
+  const { root, click, finish } = await statsFixture()
+  const left = root.locator('.stat-list')
+  const logo = left.locator('.stat-group').filter({ hasText: 'Mars' }).locator('img')
+  await click('开始扫描')
+  await finish()
+  assert.equal(await logo.count(), 1)
+  await logo.evaluate((el) => el.decode())
+  const url = await logo.getAttribute('src')
+  assert.match(url, /^data:image\/svg\+xml/)
+  assert.equal(await root.locator('.stat-detail .stat-summary img').getAttribute('src'), url)
+  await click('Native 库')
+  const native = left.locator('.stat-group').filter({ hasText: 'libmarsxlog.so' })
+  assert.equal(await native.locator('img').getAttribute('src'), url)
+  await click('未识别库')
+  await left.locator('.stat-group').filter({ hasText: 'libhitoolsdemo.so' }).locator('svg').waitFor()
+  await click('应用列表')
+  assert.equal(
+    await root.getByRole('button', { name: 'Mars', exact: true }).locator('img').getAttribute('src'),
+    url
+  )
+  await click('增量扫描')
+  await finish()
+  await root.getByText('缓存 2', { exact: true }).waitFor()
+  assert.equal(await logo.getAttribute('src'), url)
+})
+
+test('device statistics uses inventory icons in the picker, membership, app list and details', async () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XwN6AAAAAElFTkSuQmCC'
+  await write(
+    'packages',
+    [
+      { id: 'dev.a', label: 'First', icon: png },
+      { id: 'dev.b', label: 'Second', icon: 'AAAA' }
+    ]
+      .map((a) => 'APP ' + JSON.stringify({ ...a, enabled: true, system: false }))
+      .join('\n') + '\n'
+  )
+  const { root, scope, click, finish } = await statsFixture()
+  await scope('manual')
+  const picker = dialog().locator('.stat-picker section')
+  await picker.waitFor()
+  assert.equal(await picker.locator('img').count(), 3)
+  const source = 'data:image/png;base64,' + png
+  const check = async (row) => {
+    const image = row.locator('img')
+    assert.equal(await image.getAttribute('src'), source)
+    await image.evaluate((el) => el.decode())
+  }
+  await check(picker.locator('label').first())
+  const fallback = await picker.locator('img').last().getAttribute('src')
+  assert.notEqual(fallback, source)
+  await until(async () => (await picker.locator('img').nth(1).getAttribute('src')) === fallback)
+  await picker.getByText(/First dev.a/).click()
+  await dialog().getByRole('button', { name: '确定' }).click()
+  await click('开始扫描')
+  await finish()
+  await click('Mars 1 100%')
+  await check(root.locator('.stat-detail .stat-package'))
+  await click('应用列表')
+  await check(root.locator('.stat-list .stat-package'))
+  await check(root.locator('.stat-detail .stat-summary'))
+  await click('增量扫描')
+  await finish()
+  await click('Mars 1 100%')
+  await check(root.locator('.stat-detail .stat-package'))
+})
+
+async function longStatsFixture() {
+  const packages = Array.from({ length: 150 }, (_, i) => ({
+    id: 'd.a' + i.toString(36).padStart(2, '0'),
+    label: 'Sample ' + String(i).padStart(3, '0'),
+    enabled: true,
+    system: false
+  }))
+  await write('packages', packages.map((a) => 'APP ' + JSON.stringify(a)).join('\n') + '\n')
+  await nav('应用统计')
+  return { root: page.locator('.app-stats:visible'), packages }
+}
+const scrollEnd = (list) => list.evaluate((el) => (el.scrollTop = el.scrollHeight))
+
+test('device statistics virtual picker preserves offscreen selections and selects all matches', async () => {
+  const { root } = await longStatsFixture()
+  await root.getByLabel('扫描范围').selectOption('manual')
+  const list = dialog().locator('.stat-picker section')
+  const first = list.getByRole('checkbox', { name: /Sample 000/ })
+  await first.check()
+  assert.ok((await list.getByRole('checkbox').count()) < 40)
+  await scrollEnd(list)
+  await list.getByRole('checkbox', { name: /Sample 149/ }).check()
+  assert.equal(await first.count(), 0)
+  const search = dialog().getByRole('searchbox')
+  await search.fill('Sample 0')
+  assert.ok(await first.isChecked())
+  await dialog().getByText('全选当前结果').click()
+  await dialog().getByRole('button', { name: '确定' }).click()
+  await root.getByRole('button', { name: '选择应用 (101)' }).waitFor()
+})
+
+test('device statistics virtualizes large groups, app membership, app details and filtered lists', async () => {
+  const { root, packages } = await longStatsFixture()
+  const manifest = Buffer.from(
+    await readFile(new URL('./fixtures/adb-manifest.b64', import.meta.url), 'utf8'),
+    'base64'
+  )
+  const offset = manifest.indexOf(Buffer.from('dev.a', 'utf16le'))
+  // One shared SDK and 3,367 distinct native libraries spread across two apps.
+  const paths = Array.from({ length: 3367 }, (_, i) => 'lib/x86/libtest' + String(i).padStart(4, '0') + '.so')
+  const features = packages.map(({ id }, i) => {
+    const xml = Buffer.from(manifest)
+    xml.write(id, offset, 'utf16le')
+    const libraries = ['lib/x86/libmmkv.so']
+    if (i === 0) libraries.push(...paths.slice(0, 1700))
+    if (i === 149) libraries.push(...paths.slice(1700))
+    return 'FAST ' + JSON.stringify({ id, key: 'test-rev', manifest: xml.toString('base64'), libraries })
+  })
+  await write('fast-rows', features.join('\n') + '\n')
+  try {
+    await root.getByLabel('扫描范围').selectOption('manual')
+    await dialog().getByRole('searchbox').fill('Sample')
+    await dialog().getByText('全选当前结果').click()
+    await dialog().getByRole('button', { name: '确定' }).click()
+    const click = (name) => root.getByRole('button', { name, exact: true }).click()
+    await click('开始扫描')
+    await root.getByText('扫描完成', { exact: true }).waitFor({ timeout: 25000 })
+    await click('Native 库')
+    await root.getByText('Native 库 · 3368', { exact: true }).waitFor()
+    assert.equal(await root.getByText('加载更多').count(), 0)
+    const left = root.locator('.stat-list')
+    const right = root.locator('.stat-detail')
+    assert.ok((await left.locator('.stat-group').count()) < 40)
+    await left.evaluate((el) => (el.scrollTop = el.scrollHeight / 2))
+    await left.getByText('libtest1683.so').waitFor()
+    await scrollEnd(left)
+    await left.getByText('libtest3366.so').click()
+    assert.equal(await left.getByText('libmmkv.so').count(), 0)
+    await right.getByText('Sample 149').waitFor()
+    const search = root.getByRole('searchbox')
+    await search.fill('libtest0')
+    await left.getByText('libtest0000.so').waitFor()
+    assert.equal(await left.evaluate((el) => el.scrollTop), 0)
+    await click('SDK 统计')
+    await click('MMKV 150 100%')
+    assert.ok((await right.locator('.stat-package').count()) < 40)
+    await scrollEnd(right)
+    await right.getByText('Sample 149').click()
+    await click('‹ 返回使用列表')
+    await right.getByText('Sample 149').waitFor()
+    await click('应用列表')
+    assert.ok((await left.locator('.stat-package').count()) < 40)
+    await scrollEnd(left)
+    await left.getByText('Sample 149').click()
+    await right.getByRole('heading', { name: 'Sample 149' }).waitFor()
+    const tags = right.locator('.stat-tag')
+    const first = await right.getByText('libtest1700.so', { exact: true }).boundingBox()
+    const second = await right.getByText('libtest1701.so', { exact: true }).boundingBox()
+    assert.equal(first.y, second.y)
+    assert.ok((await tags.count()) < 120)
+    await scrollEnd(right)
+    await right.getByRole('button', { name: 'libtest3366.so', exact: true }).last().click()
+    await left.locator('[aria-pressed=true]').getByText('libtest3366.so').waitFor()
+    assert.ok((await left.evaluate((el) => el.scrollTop)) > 0)
+  } finally {
+    await rm(file('fast-rows'), { force: true })
+  }
+})
+
+test('device statistics displays SDK and native details and drafts a custom rule from unknown libraries', async () => {
+  const { root, click, finish } = await statsFixture()
+  await click('开始扫描')
+  await finish()
+  await click('Mars 2 100%')
+  const header = root.locator('.stat-detail:visible .stat-summary')
+  assert.match(await header.innerText(), /Tencent/)
+  assert.match(await header.innerText(), /微信/)
+  await click('Native 库')
+  await root.locator('.stat-list').getByText('libmarsxlog.so').click()
+  assert.match(await header.innerText(), /Mars/)
+  assert.match(await header.innerText(), /微信/)
+  await click('未识别库')
+  await root.locator('.stat-list').getByText('libhitoolsdemo.so').click()
+  await click('添加自定义规则')
+  assert.equal(await dialog().getByLabel('匹配特征').inputValue(), 'libhitoolsdemo.so')
+  assert.equal(await dialog().getByLabel('规则类型', { exact: true }).inputValue(), '0')
+  await dialog().getByLabel('SDK 名称', { exact: true }).fill('Demo from stats')
+  await dialog().getByRole('button', { name: '保存', exact: true }).click()
+  await dialog().getByText('下次扫描将应用新规则').waitFor()
+  await dialog().getByRole('button', { name: '关闭', exact: true }).click()
+  await root.locator('.stat-list').getByText('libhitoolsdemo.so').waitFor()
+  await click('增量扫描')
+  await finish()
+  await click('SDK 统计')
+  await click('Demo from stats 1 50%')
+  assert.match(await header.innerText(), /自定义规则/)
+})
+
+test('device statistics keeps the edited library when later batches reorder the default selection', async () => {
+  const { root, packages } = await longStatsFixture()
+  const manifest = Buffer.from(
+    await readFile(new URL('./fixtures/adb-manifest.b64', import.meta.url), 'utf8'),
+    'base64'
+  )
+  const offset = manifest.indexOf(Buffer.from('dev.a', 'utf16le'))
+  const click = (name) => root.getByRole('button', { name, exact: true }).click()
+  const features = packages.map(({ id }, i) => {
+    const xml = Buffer.from(manifest)
+    xml.write(id, offset, 'utf16le')
+    const libraries =
+      i < 16
+        ? [...(i === 0 ? ['lib/x86/libaa.so'] : []), 'lib/x86/libapp.so', 'lib/x86/libflutter.so']
+        : ['lib/x86/libapp.so']
+    return 'FAST ' + JSON.stringify({ id, key: 'test-rev', manifest: xml.toString('base64'), libraries })
+  })
+  await click('清除缓存')
+  await dialog().getByText('确定', { exact: true }).click()
+  await write('fast-rows', features.join('\n') + '\n')
+  await write('hold-features', packages[16].id)
+  try {
+    await root.getByLabel('扫描范围').selectOption('manual')
+    await dialog().getByRole('searchbox').fill('Sample 0')
+    await dialog().getByText('全选当前结果').click()
+    await dialog().getByText('确定', { exact: true }).click()
+    await click('开始扫描')
+    await click('未识别库')
+    await click('添加自定义规则')
+    await dialog().getByLabel('SDK 名称', { exact: true }).fill('Unsaved name')
+    await rm(file('hold-features'))
+    await root.getByText('扫描完成', { exact: true }).waitFor({ timeout: 14000 })
+    assert.equal(await dialog().count(), 1)
+    assert.equal(await dialog().getByLabel('匹配特征').inputValue(), 'libaa.so')
+    assert.equal(await dialog().getByLabel('SDK 名称', { exact: true }).inputValue(), 'Unsaved name')
+    await dialog().getByRole('button', { name: '关闭', exact: true }).click()
+  } finally {
+    await rm(file('hold-features'), { force: true })
+    await rm(file('fast-rows'), { force: true })
+  }
+})
+
+test('device statistics filters ambiguous library details and keeps global coverage', async () => {
+  await installedFixture(true, true)
+  const manifest = (await readFile(new URL('./fixtures/adb-manifest.b64', import.meta.url), 'utf8')).trim()
+  const b = Buffer.from(manifest, 'base64')
+  b.write('dev.b', b.indexOf(Buffer.from('dev.a', 'utf16le')), 'utf16le')
+  await write(
+    'fast-rows',
+    [
+      { id: 'dev.a', manifest, libraries: ['lib/x86/libapp.so', 'lib/x86/libflutter.so'] },
+      { id: 'dev.b', manifest: b.toString('base64'), libraries: ['lib/x86/libapp.so'] }
+    ]
+      .map((row) => 'FAST ' + JSON.stringify({ ...row, key: 'test-rev' }))
+      .join('\n') + '\n'
+  )
+  try {
+    await nav('应用统计')
+    const root = page.locator('.app-stats:visible')
+    const click = (name) => root.getByRole('button', { name, exact: true }).click()
+    await click('开始扫描')
+    await root.getByText('扫描完成', { exact: true }).waitFor()
+    await click('Native 库')
+    const header = root.locator('.stat-detail:visible .stat-summary')
+    assert.match(await header.innerText(), /归属不一致/)
+    await root.getByRole('searchbox').fill('dev.a')
+    assert.match(await header.innerText(), /Flutter/)
+    assert.match(await header.innerText(), /2 个应用 · 覆盖率 100%/)
+    await root.getByRole('searchbox').fill('dev.b')
+    assert.match(await header.innerText(), /未识别库/)
+    await root.getByRole('searchbox').fill('')
+    await root.locator('.stat-detail:visible .stat-package').first().click()
+    await root.locator('.stat-detail:visible .stat-tag').filter({ hasText: 'libapp.so' }).first().click()
+    assert.match(await header.innerText(), /Flutter/)
+    await click('查看全部说明')
+    assert.match(await header.innerText(), /归属不一致/)
+    await click('应用列表')
+    await write('commands')
+    await click('重新分析此应用')
+    await root.getByText('已重新分析 First', { exact: true }).waitFor()
+    assert.doesNotMatch(await read('commands'), /^pull /m)
+    assert.equal((await read('known-keys')).trim(), 'dev.a')
+  } finally {
+    await rm(file('fast-rows'), { force: true })
+  }
+})
+
+test('device statistics repairs legacy detection evidence for only the selected application', async () => {
+  const { root, click, finish } = await statsFixture()
+  await click('清除缓存')
+  await dialog().getByText('确定', { exact: true }).click()
+  await click('开始扫描')
+  await finish()
+  await page.evaluate(async () => {
+    const db = await new Promise((resolve) => {
+      const req = indexedDB.open('hitools-app-statistics')
+      req.onsuccess = () => resolve(req.result)
+    })
+    const tx = db.transaction('packages', 'readwrite')
+    const req = tx.objectStore('packages').openCursor()
+    req.onsuccess = () => {
+      const cursor = req.result
+      if (!cursor) return
+      const record = cursor.value
+      if (record.info.packageName === 'dev.a') {
+        delete record.data.detectionNotes
+        record.sdk = 'legacy'
+        cursor.update(record)
+      }
+      cursor.continue()
+    }
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve
+      tx.onabort = reject
+    })
+    db.close()
+  })
+  await click('增量扫描')
+  await finish()
+  await click('加固检测')
+  const header = root.locator('.stat-detail:visible .stat-summary')
+  assert.match(await header.innerText(), /重新分析/)
+  await root.locator('.stat-detail:visible .stat-package').first().click()
+  await write('commands')
+  await click('重新分析此应用')
+  await root.getByText('已重新分析 First', { exact: true }).waitFor({ timeout: 10000 })
+  assert.doesNotMatch(await read('commands'), /pull .*dev\.b/)
+  assert.match(await read('commands'), /pull .*dev\.a/)
+  await write('user', '10')
+  try {
+    await click('重新分析此应用')
+    await root.getByRole('alert').filter({ hasText: '已保留原结果' }).waitFor()
+  } finally {
+    await write('user', '0')
+  }
+  await click('‹ 返回使用列表')
+  assert.match(await header.innerText(), /jiagu_data/)
+  await click('增量扫描')
+  await finish()
+  await root.getByText('缓存 2', { exact: true }).waitFor()
+  await click('加固检测')
+  assert.match(await header.innerText(), /jiagu_data/)
+})
+
+test('device statistics isolates a malformed feature row and keeps the next app in the same batch', async () => {
+  await installedFixture(true, true)
+  await nav('应用统计')
+  const root = page.locator('.app-stats:visible')
+  const click = (name) => root.getByRole('button', { name, exact: true }).click()
+  await click('清除缓存')
+  await dialog().getByText('确定', { exact: true }).click()
+  const b = Buffer.from(
+    await readFile(new URL('./fixtures/adb-manifest.b64', import.meta.url), 'utf8'),
+    'base64'
+  )
+  b.write('dev.b', b.indexOf(Buffer.from('dev.a', 'utf16le')), 'utf16le')
+  const rows = [
+    { id: 'dev.a', libraries: [], manifest: '' },
+    { id: 'dev.b', libraries: ['lib/x86/libmmkv.so'], manifest: b.toString('base64') }
+  ]
+  try {
+    await write(
+      'fast-rows',
+      rows.map((row) => 'FAST ' + JSON.stringify({ ...row, key: 'test-rev' })).join('\n') + '\n'
+    )
+    await click('开始扫描')
+    await root
+      .locator('.stat-progress b')
+      .filter({ hasText: /扫描完成|扫描中断/ })
+      .waitFor()
+    assert.equal(await root.locator('.stat-progress b').innerText(), '扫描完成')
+    await click('MMKV 1 100%')
+    await root.locator('.stat-package').getByText('Second').waitFor()
+    await click('失败 1')
+    await root.getByText(/快速扫描数据异常/).waitFor()
+  } finally {
+    await rm(file('fast-rows'), { force: true })
+  }
+})
+
+test('device statistics reads live features after a temporary inventory outage but rejects changed revisions', async () => {
+  const manifest = (await readFile(new URL('./fixtures/adb-manifest.b64', import.meta.url), 'utf8')).trim()
+  const row = { id: 'dev.a', libraries: [], manifest, key: 'new-revision' }
+  const inventory = () => page.evaluate(() => window.desktop.adb.run('review', 'scanApps'))
+  const features = ({ user, sessionId }) =>
+    page.evaluate(
+      ([user, session]) => window.desktop.adb.run('review', 'scanFeatures', user, '["dev.a"]', session),
+      [user, String(sessionId)]
+    )
+  await write('fast-rows', 'FAST ' + JSON.stringify(row) + '\n')
+  try {
+    const initial = await inventory()
+    assert.ok(initial.rows.find((app) => app.id === row.id)?.key)
+    assert.match((await features(initial))[0].error, /应用已变化/)
+    await write('service-error')
+    const basic = await inventory()
+    assert.equal(basic.rows.find((app) => app.id === row.id).key, undefined)
+    await rm(file('service-error'))
+    const [result] = await features(basic)
+    assert.equal(result.error, undefined)
+    assert.equal(result.manifest, manifest)
+  } finally {
+    await rm(file('service-error'), { force: true })
+    await rm(file('fast-rows'), { force: true })
+  }
 })

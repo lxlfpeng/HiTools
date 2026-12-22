@@ -13,6 +13,7 @@ import {
   rm,
   rmdir
 } from 'node:fs/promises'
+import { apkVersions, captureApks, checkPaths } from './apkTransfer'
 import { randomUUID } from 'node:crypto'
 import type { Entry, Package, Transfer } from '../../shared/adb'
 import {
@@ -178,6 +179,17 @@ export async function revealDownload(serial: string, id: string) {
 }
 
 const tempDirs = new Set<string>()
+export async function apkStage(parent: string) {
+  const dir = await mkdtemp(join(parent, '.hitools-apk-'))
+  tempDirs.add(dir)
+  return {
+    dir,
+    async close() {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 })
+      tempDirs.delete(dir)
+    }
+  }
+}
 export function cleanFiles() {
   for (const dir of tempDirs) {
     try {
@@ -205,7 +217,7 @@ export function fileTransfers(
     source: string,
     destination: string,
     size: number | undefined,
-    task: (stage: (tmp: string) => void, event: Transfer) => Promise<string>
+    task: (stage: (tmp: string, offset?: number) => void, event: Transfer) => Promise<string>
   ) {
     const event: Transfer = {
       type,
@@ -227,17 +239,19 @@ export function fileTransfers(
     }
     send()
     let staging = '',
+      offset = 0,
       reading = false
     const timer = setInterval(async () => {
       if (!staging || reading) return
       reading = true
       try {
+        const completed = offset
         const done =
           type === '下载'
             ? (await lstat(staging)).size
             : Number(await adb.fileShell(staging, 'stat -c %s ' + quote(staging)))
         if (Number.isFinite(done) && event.status === '传输中') {
-          event.done = done
+          event.done = completed + done
           send()
         }
       } catch {
@@ -247,7 +261,8 @@ export function fileTransfers(
       }
     }, 450)
     try {
-      const result = await task((temp) => {
+      const result = await task((temp, completed = 0) => {
+        offset = completed
         staging = temp
       }, event)
       if (result && type === '上传') event.done = size ?? event.done
@@ -304,8 +319,7 @@ export function fileTransfers(
   ) {
     async function verifySource() {
       if (!apk) return adb.verifyTarget()
-      await adb.checkUser(apk.user)
-      if ((await adb.apk(apk.id, apk.user)) !== remote) throw Error('应用已更新，请重新导出 APK')
+      await checkPaths(adb, apk.id, apk.user, [remote])
     }
     const temp = join(dirname(dest), '.hitools-' + randomUUID() + '.tmp')
     return track('下载', remote, dest, size, async (stage, event) => {
@@ -441,11 +455,52 @@ export function fileTransfers(
       (skipped ? ' · 已跳过 ' + skipped + ' 个' : '')
     )
   }
-  async function exportApk(remote: string, info: Package, user: string, directory?: string) {
+  async function exportApk(paths: string[], info: Package, user: string, directory?: string) {
     const apk = { id: info.id, user }
     // Basic pm results may carry cached display data. Never treat it as the installed version.
     const fresh = info.partial ? undefined : info
-    const name = apkFileName(info.id, fresh)
+    const remote = paths[0]
+    const name = apkFileName(info.id, fresh, paths.length > 1)
+    if (paths.length > 1) {
+      const expected = directory ? undefined : await apkVersions(adb, paths)
+      let dest: string
+      if (directory) dest = join(directory, localName(name))
+      else {
+        const choice = await dialog.showSaveDialog(win, {
+          title: '导出主包和全部分包',
+          defaultPath: name,
+          filters: [{ name: 'APK 拆分包归档', extensions: ['apks'] }]
+        })
+        if (choice.canceled || !choice.filePath) return ''
+        dest = choice.filePath
+      }
+      const previous = await downloadVersion(dest)
+      if (directory && previous !== undefined) throw Error('文件已存在，已保留原文件')
+      return track(
+        '下载',
+        info.id + ' · ' + paths.length + ' 个 APK',
+        dest,
+        undefined,
+        async (trackFile, event) => {
+          const stage = await apkStage(dirname(dest))
+          try {
+            const result = await captureApks(adb, info.id, user, paths, stage.dir, {
+              expected,
+              onFile(file, offset, total) {
+                event.size = total
+                trackFile(file, offset)
+              }
+            })
+            await checkPaths(adb, info.id, user, paths)
+            await commitDownload(result.path, dest, previous)
+            event.size = event.done = result.size
+            return '已保存 ' + basename(dest) + '（共 ' + paths.length + ' 个 APK）'
+          } finally {
+            await stage.close()
+          }
+        }
+      )
+    }
     const size = fresh?.apkSize ?? Number(await adb.shell('stat -Lc %s ' + quote(remote)))
     if (!Number.isSafeInteger(size) || size <= 0) throw Error('无法确定 APK 大小，请刷新应用列表')
     if (directory) {

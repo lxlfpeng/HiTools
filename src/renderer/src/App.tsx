@@ -284,7 +284,7 @@ export default function App() {
       window.desktop.onCommand((command) => {
         if (
           route !== 'json' &&
-          (command === 'new' || (command === 'open' && !['hash', 'text'].includes(route)))
+          (command === 'new' || (command === 'open' && !['hash', 'text', 'apk'].includes(route)))
         ) {
           go('json')
           useApp.setState({ pendingJson: command })

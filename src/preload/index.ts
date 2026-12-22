@@ -14,6 +14,16 @@ window.addEventListener('message', (e) => {
     ipcRenderer.postMessage(channel('connect', e.data.scope), e.data.settings, [e.ports[0]])
 })
 const desktop: Desktop = {
+  onApkChecks(fn) {
+    const listener = (_event: Electron.IpcRendererEvent, status: Parameters<typeof fn>[0]) => fn(status)
+    ipcRenderer.on('apk:checks', listener)
+    return () => {
+      ipcRenderer.removeListener('apk:checks', listener)
+    }
+  },
+  manageApkRules: (cmd) => ipcRenderer.invoke('apk:manage', cmd),
+  openApkProject: (url) => ipcRenderer.invoke('apk:project', url),
+  apkRules: () => ipcRenderer.invoke('apk:rules'),
   adb: {
     castInspect: (kind, scope) => ipcRenderer.invoke(channel('inspect', scope), kind),
     castSettings: (scope) => ipcRenderer.invoke(channel('settings', scope)),
@@ -34,6 +44,15 @@ const desktop: Desktop = {
       const listener = (_: Electron.IpcRendererEvent, full: boolean) => receive(full)
       ipcRenderer.on('cast:full', listener)
       return () => ipcRenderer.removeListener('cast:full', listener)
+    },
+    readApk: (id, source) => ipcRenderer.invoke('adb:apk-read', id, source),
+    cancelApk: (id) => ipcRenderer.send('adb:apk-cancel', id),
+    onApkProgress(receive) {
+      const listener = (_: Electron.IpcRendererEvent, id: string, stage: string) => receive(id, stage)
+      ipcRenderer.on('adb:apk-progress', listener)
+      return () => {
+        ipcRenderer.removeListener('adb:apk-progress', listener)
+      }
     },
     onManagerTheme(receive) {
       const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)

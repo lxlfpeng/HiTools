@@ -1,6 +1,17 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Download, Play, Square, PackagePlus, LayoutGrid, List, ZoomIn, ZoomOut } from 'lucide-react'
+import { useApp } from '../../store'
+import {
+  PackageSearch,
+  Download,
+  Play,
+  Square,
+  PackagePlus,
+  LayoutGrid,
+  List,
+  ZoomIn,
+  ZoomOut
+} from 'lucide-react'
 import type { Package, PackageAction } from '../../../../shared/adb'
 import { Menu, type Popup, type Action } from '../../components/widgets'
 import { Filter, matches, Refresh, Status } from './common'
@@ -67,6 +78,11 @@ export function Applications() {
   }
   const disabled = s.busy || !chosen.length || s.reading
   const canZoom = grid && list.length > 0
+  function analyze(item?: Package) {
+    if (!item || !user || s.sessionId === undefined || s.reading || s.busy || !s.active) return
+    useApp.setState({ pendingApk: { serial: s.serial, sessionId: s.sessionId, user, pkg: item.id } })
+    useApp.getState().go('apk')
+  }
   function act(action: PackageAction, item?: Package) {
     if (item) void s.operate(action, item)
     else if (multiple)
@@ -117,6 +133,7 @@ export function Applications() {
     } else if (item) {
       items.push(
         { title: '应用信息', run: () => show(item.id) },
+        { title: '分析应用', run: () => analyze(item) },
         { title: '导出 APK', run: () => act('exportApk', item) },
         null,
         { title: '启动', disabled: !item.enabled, run: () => act('launch', item) },
@@ -238,7 +255,19 @@ export function Applications() {
         <button disabled={disabled} onClick={() => act('clear')}>
           清除数据
         </button>
-        <button disabled={disabled} onClick={() => act('exportApk')}>
+        <button
+          disabled={disabled || !app}
+          onClick={() => analyze(app)}
+          title="读取主包和全部分包，前往 APK 分析"
+        >
+          <PackageSearch size={14} />
+          分析应用
+        </button>
+        <button
+          disabled={disabled}
+          onClick={() => act('exportApk')}
+          title="单包导出为 APK，拆分应用导出为 APKS"
+        >
           <Download size={14} />
           导出 APK
         </button>

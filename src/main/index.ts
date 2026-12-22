@@ -1,5 +1,6 @@
 import { installAdb } from './adb'
 import { installSessions } from './sessions'
+import { installApkCenter } from './apkCenter'
 import { installHashes } from './hashes'
 import { installDocuments } from './documents'
 import { app, BrowserWindow, ipcMain, Menu, MenuItem, nativeTheme, protocol, session } from 'electron'
@@ -105,6 +106,7 @@ else {
     const saving = installDocuments(() => main)
     installSessions(profile, () => main, saving)
     installHashes(() => main)
+    installApkCenter(() => main, profile)
     installAdb(() => main)
     const command = (label: string, accelerator: string, id: string) => ({
       label,

@@ -2,24 +2,35 @@ import type { Device, Entry, Package, ProcessRow, Sample } from '../../shared/ad
 
 export const packageId = /^[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*$/
 
-export function apkFileName(pkg: string, info?: Pick<Package, 'label' | 'version'>) {
+// Windows treats a device name before the first dot as reserved even with
+// additional extensions. Keep exported names portable between hosts.
+const reservedDevice = /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *\./i
+export function apkFileName(pkg: string, info?: Pick<Package, 'label' | 'version'>, split = false) {
   const version = info?.version?.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 64)
-  const suffix = pkg + (version ? '-' + version : '') + '.apk'
+  const extension = split ? '.apks' : '.apk'
+  // Package IDs and sanitized versions are ASCII. Avoid truncating a package
+  // ID into a different ID when the suggested filename is too long.
+  const escape = reservedDevice.test(pkg + extension) ? '_' : ''
+  const budget = 255 - escape.length
+  if (pkg.length + extension.length > budget) throw Error('应用包名过长，无法生成导出文件名')
+  const includeVersion = version && pkg.length + version.length + 1 + extension.length <= budget
+  const suffix = pkg + (includeVersion ? '-' + version : '') + extension
   const label = info?.label
     ?.replace(/[\\/:*?"<>|\p{Cc}\p{Bidi_Control}]+/gu, '_')
     .trim()
     .replace(/^[. ]+|[. ]+$/g, '')
-  if (!label || label === pkg) return suffix
+  if (!label || label === pkg) return escape + suffix
 
   // Keep the package and version intact when shortening a long Unicode label.
   let remaining = 255 - Buffer.byteLength(suffix) - 1
   let prefix = ''
-  for (const char of label) {
+  const portable = reservedDevice.test(label) ? '_' + label : label
+  for (const char of portable) {
     remaining -= Buffer.byteLength(char)
     if (remaining < 0) break
     prefix += char
   }
-  return prefix ? prefix.trimEnd() + '-' + suffix : suffix
+  return prefix ? prefix.trimEnd() + '-' + suffix : escape + suffix
 }
 
 export function devices(output: string): Device[] {
@@ -429,4 +440,27 @@ export function overview(data: string): Record<string, string> {
     电量: Number.isFinite(info.level) ? info.level + '%' : '—',
     运行时间: Math.floor(info.uptime / 3600) + ' 小时 ' + Math.floor((info.uptime / 60) % 60) + ' 分钟'
   }
+}
+
+// Reject malformed rows instead of silently omitting an installed split.
+export function apkPaths(output: string) {
+  const seen = new Set<string>()
+  const paths = output
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => {
+      if (!line.startsWith('package:/') || !line.endsWith('.apk'))
+        throw Error('安装包路径无效，请刷新应用列表')
+      const path = remotePath(line.slice(8))
+      const name = path.slice(path.lastIndexOf('/') + 1)
+      if (/[\\:\p{Cc}]/u.test(name) || name === '.apk' || seen.has(name.toLowerCase()))
+        throw Error('安装包文件名无效或重复')
+      seen.add(name.toLowerCase())
+      return path
+    })
+  if (!paths.length) throw Error('未找到 APK，请刷新应用列表')
+  const base = paths.findIndex((p) => p.endsWith('/base.apk'))
+  if (base > 0) paths.unshift(...paths.splice(base, 1))
+  return paths
 }
