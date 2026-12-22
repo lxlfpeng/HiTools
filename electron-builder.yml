@@ -1,4 +1,4 @@
-appId: dev.hitools.electron
+appId: dev.lxlfpeng.hitools
 productName: HiTools
 directories:
   output: release

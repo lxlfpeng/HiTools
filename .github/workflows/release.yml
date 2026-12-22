@@ -12,7 +12,8 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+  # A new push of the same tag supersedes any build of its previous commit.
+  cancel-in-progress: ${{ github.ref_type == 'branch' || github.event_name == 'push' }}
 
 jobs:
   package:
@@ -94,6 +95,7 @@ jobs:
         run: |
           app=(release/mac*/"HiTools.app")
           [[ "$(plutil -extract CFBundleDisplayName raw -o - "${app[0]}/Contents/Info.plist")" == HiTools ]]
+          [[ "$(plutil -extract CFBundleIdentifier raw -o - "${app[0]}/Contents/Info.plist")" == dev.lxlfpeng.hitools ]]
           lipo "${app[0]}/Contents/MacOS/HiTools" -verify_arch ${{ matrix.arch }}
           lipo "${app[0]}/Contents/Resources/adb/darwin/adb" -verify_arch ${{ matrix.arch }}
           codesign --verify --deep --strict "${app[0]}"
