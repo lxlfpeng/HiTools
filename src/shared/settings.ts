@@ -1,3 +1,4 @@
+import type { Digests, HashFilter, HistoryAction, HistoryPage } from './hash'
 export type Theme = 'light' | 'dark' | 'system'
 export interface Settings {
   theme: Theme
@@ -7,11 +8,6 @@ export interface Settings {
   favorites: string[]
   trackRecent: boolean
   recent: string[]
-}
-export interface Digests {
-  name: string
-  bytes: number
-  values: Record<string, string>
 }
 export interface JsonFile {
   id: number
@@ -28,16 +24,19 @@ export interface Desktop {
   cancelJson: (id: number) => void
   readSession: () => Promise<import('./session').Session | null>
   writeSession: (session: import('./session').Session | null | undefined, leaving: boolean) => boolean
+  hashHistory: (filter: HashFilter, page: number) => Promise<HistoryPage>
+  removeHashHistory: (command: HistoryAction) => Promise<void>
   chooseHash: () => Promise<string | undefined>
   hashes: (
     action: 'text' | 'cancel' | 'repeat',
     text?: string,
-    ticket?: number
-  ) => Promise<Digests | undefined>
+    ticket?: number | string
+  ) => Promise<Digests | 'changed' | undefined>
   onHashProgress: (run: (data: { ticket: number; name: string; percent: number }) => void) => () => void
   copyText: (text: string) => Promise<void>
   pasteText: () => Promise<string>
   openText: () => Promise<{ text: string; name: string } | undefined>
+  exportQrPng: (action: 'copy' | 'save', data: Uint8Array) => Promise<boolean>
   saveText: (text: string, name: string) => Promise<boolean>
   onCommand: (run: (command: string) => void) => () => void
   platform: string

@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react'
-import type { Digests } from '../../../shared/settings'
-import { Copy, Tabs, paste, useCommand } from './shared'
+import { previewLimit, type Digests } from '../../../shared/hash'
+import { HashHistory } from './hash/HashHistory'
+import { HashResults } from './hash/HashResults'
+import { Tabs, paste, useCommand } from './shared'
 
-const algorithms = ['MD5', 'SHA-1', 'SHA-256', 'SHA-512']
 export default function Hash() {
   const [mode, setMode] = useState(0)
   const [text, setText] = useState('')
@@ -10,16 +11,23 @@ export default function Hash() {
   const [textHash, setTextHash] = useState<Digests>()
   const [fileHash, setFileHash] = useState<Digests>()
   const [expected, verify] = useState('')
-  const [upper, setUpper] = useState(false)
+  const [revision, setRevision] = useState(0)
+  const auto = useRef<number | undefined>(undefined)
+  const editing = useRef<{ batch: string; time: number } | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const ticket = useRef(0)
   const fileTicket = useRef(0)
-  async function calculate(value: string) {
+  async function calculate(value: string, batch?: string) {
+    if (!batch) editing.current = undefined
+    window.clearTimeout(auto.current)
     const id = ++ticket.current
     try {
-      const result = await window.desktop.hashes('text', value)
-      if (ticket.current === id) setTextHash(result)
+      const result = await window.desktop.hashes('text', value, batch)
+      if (ticket.current === id && result !== 'changed') {
+        setTextHash(result)
+        setRevision((n) => n + 1)
+      }
     } catch {
       if (ticket.current === id) setTextHash(undefined)
     }
@@ -27,10 +35,16 @@ export default function Hash() {
   useEffect(() => {
     ++ticket.current
     setTextHash(undefined)
-    if (text) {
-      const timer = setTimeout(() => calculate(text), 180)
-      return () => clearTimeout(timer)
+    if (!text) {
+      editing.current = undefined
+      return
     }
+    const time = performance.now()
+    const batch =
+      editing.current && time - editing.current.time < 5000 ? editing.current.batch : crypto.randomUUID()
+    editing.current = { batch, time }
+    auto.current = window.setTimeout(() => calculate(text, batch), 180)
+    return () => window.clearTimeout(auto.current)
   }, [text])
   const [fileName, setFileName] = useState('')
   const [percent, progress] = useState(0)
@@ -58,7 +72,13 @@ export default function Hash() {
       progress(0)
       const result = await window.desktop.hashes(action === 'cancel' ? 'cancel' : 'repeat', undefined, id)
       if (id === fileTicket.current && result) {
+        if (result === 'changed') {
+          progress(0)
+          setError('计算期间文件已变更，请重新计算')
+          return
+        }
         setFileHash(result)
+        setRevision((n) => n + 1)
         progress(100)
       }
     } catch {
@@ -93,11 +113,9 @@ export default function Hash() {
       setMode(1)
       void file('choose')
     }
-    if (cmd === 'clear') clear()
+    if (cmd === 'clear' && mode !== 2) clear()
   })
   const result = mode ? fileHash : textHash
-  const value = (name: string) => (upper ? result?.values[name].toUpperCase() : result?.values[name])
-  const match = algorithms.find((name) => result?.values[name] === expected.trim().toLowerCase())
   const status = result
     ? (mode ? '计算完成' : 'UTF-8') + '  ·  ' + result.bytes.toLocaleString() + ' 字节'
     : mode
@@ -105,85 +123,72 @@ export default function Hash() {
       : '按 UTF-8 自动计算，保留空格和换行'
   return (
     <div className="flat-page hashes">
-      <Tabs items={['文本哈希', '文件哈希']} index={mode} select={setMode} />
-      <div className="flat-toolbar">
-        {mode ? (
-          <>
-            <button className="primary" disabled={busy} onClick={() => file('choose')}>
-              选择文件
-            </button>
-            <button disabled={busy || !fileName} onClick={() => file('repeat')}>
-              重新计算
-            </button>
-            {busy && <button onClick={() => file('cancel')}>取消</button>}
-          </>
-        ) : (
-          <>
-            <button className="primary" onClick={() => calculate(text)}>
-              计算
-            </button>
-            <button onClick={() => paste(input.current!, setText)}>粘贴</button>
-          </>
-        )}
-        <button onClick={clear}>清空</button>
-        {!mode && (
-          <>
-            <i />
-            <span className="muted">{status}</span>
-          </>
-        )}
-      </div>
-      <div className="hash-main">
-        {mode ? (
-          <div className="file-info">
-            <b>{fileName || '尚未选择文件'}</b>
-            <progress value={percent} max={100} />
-            <span className={error ? 'error' : 'muted'}>
-              {error || (busy ? '正在计算…' : cancelled && fileName ? '已取消计算' : status)}
-            </span>
+      <Tabs items={['文本哈希', '文件哈希', '历史记录']} index={mode} select={setMode} />
+      {mode === 2 ? (
+        <HashHistory revision={revision} />
+      ) : (
+        <>
+          <div className="flat-toolbar">
+            {mode ? (
+              <>
+                <button className="primary" disabled={busy} onClick={() => file('choose')}>
+                  选择文件
+                </button>
+                <button disabled={busy || !fileName} onClick={() => file('repeat')}>
+                  重新计算
+                </button>
+                {busy && <button onClick={() => file('cancel')}>取消</button>}
+              </>
+            ) : (
+              <>
+                <button className="primary" onClick={() => calculate(text)}>
+                  计算
+                </button>
+                <button onClick={() => paste(input.current!, setText)}>粘贴</button>
+              </>
+            )}
+            <button onClick={clear}>清空</button>
+            {!mode && (
+              <>
+                <i />
+                <span className="muted">{status}</span>
+              </>
+            )}
+            <span className="space" />
+            <small className="muted">
+              {mode
+                ? '历史记录保留文件路径，不保存文件内容'
+                : '本机历史记录保留前 ' + previewLimit + ' 个字符'}
+            </small>
           </div>
-        ) : (
-          <textarea
-            aria-label="输入"
-            ref={input}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            spellCheck={false}
-          />
-        )}
-      </div>
-      <div className="hash-results">
-        <div className="flat-row">
-          <b>哈希结果</b>
-          <div className="space" />
-          <label>
-            <input type="checkbox" checked={upper} onChange={(e) => setUpper(e.target.checked)} /> 大写
-          </label>
-          <Copy
-            label="复制全部"
-            value={result ? algorithms.map((a) => a + '  ' + value(a)).join('\n') : ''}
-          />
-        </div>
-        {algorithms.map((name) => (
-          <div key={name} className="flat-row tone">
-            <b>{name}</b>
-            <output aria-label={name}>{value(name)}</output>
-            <Copy value={value(name) || ''} />
+          <div className="hash-main">
+            {mode ? (
+              <div className="file-info">
+                <b>{fileName || '尚未选择文件'}</b>
+                <progress value={percent} max={100} />
+                <span className={error ? 'error' : 'muted'}>
+                  {error || (busy ? '正在计算…' : cancelled && fileName ? '已取消计算' : status)}
+                </span>
+              </div>
+            ) : (
+              <textarea
+                aria-label="输入"
+                ref={input}
+                value={text}
+                onBlur={() => {
+                  editing.current = undefined
+                }}
+                onPaste={() => {
+                  editing.current = undefined
+                }}
+                onChange={(e) => setText(e.target.value)}
+                spellCheck={false}
+              />
+            )}
           </div>
-        ))}
-        <div className="flat-row">
-          校验
-          <input
-            type="text"
-            value={expected}
-            placeholder="粘贴预期哈希值，自动匹配算法（可选）"
-            onChange={(e) => verify(e.target.value)}
-          />
-          {result && expected.trim() && (
-            <span className={match ? 'success' : 'error'}>{match ? match + ' 匹配' : '不匹配'}</span>
-          )}
-        </div>
-      </div>
+          <HashResults result={result} expected={expected} verify={verify} />
+        </>
+      )}
     </div>
   )
 }

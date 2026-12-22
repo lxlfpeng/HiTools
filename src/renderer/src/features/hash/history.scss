@@ -1,0 +1,131 @@
+.hashes {
+  .history-tools {
+    padding: 0 16px;
+    gap: 8px;
+  }
+  .history-tools button,
+  .history-detail button {
+    gap: 5px;
+  }
+  .history-error {
+    margin: 6px 16px;
+  }
+  .history-empty {
+    margin: auto;
+  }
+  .hash-history {
+    margin: 8px 16px 14px;
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: clamp(244px, 32%, 350px) minmax(0, 1fr);
+    gap: 16px;
+    .history-side {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .history-list {
+      flex: 1;
+      overflow: auto;
+      min-height: 0;
+      background: var(--box);
+      border: 1px solid var(--box-line);
+      border-radius: 8px;
+      button {
+        display: grid;
+        gap: 7px;
+        width: 100%;
+        justify-content: stretch;
+        text-align: left;
+        grid-template-columns: minmax(0, 1fr);
+        border-bottom: 1px solid var(--sep);
+        padding: 11px 12px;
+        &:hover {
+          background: var(--hover);
+        }
+        &[aria-pressed='true'] {
+          background: var(--pressed);
+          color: var(--pressed-fg);
+          box-shadow: inset 3px 0 var(--underline);
+        }
+        &:focus-visible {
+          outline-offset: -3px;
+        }
+      }
+      .record-heading {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      b {
+        flex: 1;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      small {
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        overflow: hidden;
+      }
+    }
+    .history-pages {
+      justify-content: center;
+      margin-top: 8px;
+    }
+    .history-detail {
+      min-height: 0;
+      overflow: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .history-source {
+      padding: 9px 12px;
+      background: var(--box);
+      border: 1px solid var(--box-line);
+      border-radius: 8px;
+      pre {
+        user-select: text;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 104px;
+        overflow: auto;
+        margin: 5px 0 0;
+        font:
+          13px/1.5 Menlo,
+          Consolas,
+          monospace;
+      }
+    }
+    .file-state {
+      flex: none;
+      font-size: 12px;
+      color: var(--success);
+    }
+    .missing,
+    .unavailable {
+      color: var(--error);
+    }
+    .changed {
+      color: var(--warning);
+    }
+    .hash-results {
+      margin: 0;
+      .tone {
+        height: auto;
+        min-height: 48px;
+        b {
+          width: 65px;
+        }
+      }
+      output {
+        line-height: 17px;
+      }
+      input {
+        min-width: 0;
+      }
+    }
+  }
+}

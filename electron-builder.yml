@@ -21,5 +21,6 @@ extraResources:
   - build/scrcpy-LICENSE
   - build/tango-LICENSE
   - build/mediabunny-LICENSE
+  - build/spg-LICENSE
   - from: build/apk-rules
     to: apk-rules

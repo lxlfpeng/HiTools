@@ -1,4 +1,4 @@
-import { BrowserWindow, clipboard, dialog, ipcMain } from 'electron'
+import { BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain } from 'electron'
 import { atomicWrite } from './atomic'
 import { readFile, lstat } from 'node:fs/promises'
 import { basename } from 'node:path'
@@ -81,17 +81,30 @@ export function installDocuments(getWindow: () => BrowserWindow | null) {
   ipcMain.handle('document:save', async (event, text, name) => {
     const win = sender(event.senderFrame)
     if (typeof text !== 'string' || typeof name !== 'string') throw new Error('Invalid document')
+    return save(win, text, name, /\.json$/i.test(name) ? 'json' : undefined)
+  })
+  ipcMain.handle('document:qr-png', async (event, action: unknown, data: unknown) => {
+    const win = sender(event.senderFrame)
+    if (!(data instanceof Uint8Array) || data.length > 1024 * 1024) throw Error('Invalid QR image')
+    const png = Buffer.from(data)
+    if (!png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) throw Error('Invalid PNG')
+    if (action === 'save') return save(win, png, 'qrcode.png', 'png')
+    if (action !== 'copy' || !win.isFocused()) throw Error('Invalid clipboard request')
+    await clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })])
+    return true
+  })
+  async function save(win: BrowserWindow, data: string | Buffer, name: string, extension?: 'json' | 'png') {
     if (saving) throw Error('正在保存文件，请稍后重试')
     saving = true
     try {
       const choice = await dialog.showSaveDialog(win, {
         defaultPath: basename(name),
-        filters: /\.json$/i.test(name) ? [{ name: 'JSON', extensions: ['json'] }] : undefined
+        filters: extension ? [{ name: extension.toUpperCase(), extensions: [extension] }] : undefined
       })
       if (choice.canceled || !choice.filePath) return false
       let target = choice.filePath
-      if (/\.json$/i.test(name) && !/\.json$/i.test(target)) {
-        target += '.json'
+      if (extension && !target.toLowerCase().endsWith('.' + extension)) {
+        target += '.' + extension
         // The OS checked the originally entered name only.
         if (
           await lstat(target).catch((error) => {
@@ -109,11 +122,11 @@ export function installDocuments(getWindow: () => BrowserWindow | null) {
           if (overwrite.response !== 0) return false
         }
       }
-      await atomicWrite(target, (file) => file.writeFile(text, 'utf8'))
+      await atomicWrite(target, (file) => file.writeFile(data))
       return true
     } finally {
       saving = false
     }
-  })
+  }
   return () => saving
 }

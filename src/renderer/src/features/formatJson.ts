@@ -17,7 +17,10 @@ export interface JsonNode {
 
 function invalid(text: string, position: number, message: string): never {
   const lines = text.slice(0, position).split(/\r\n?|\n/)
-  throw new SyntaxError(message + '\n第 ' + lines.length + ' 行，第 ' + (lines.at(-1)!.length + 1) + ' 列')
+  throw Object.assign(
+    new SyntaxError(message + '\n第 ' + lines.length + ' 行，第 ' + (lines.at(-1)!.length + 1) + ' 列'),
+    { offset: position }
+  )
 }
 
 // Jackson's numeric parser sometimes reports the beginning of the

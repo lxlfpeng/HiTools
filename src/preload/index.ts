@@ -137,6 +137,8 @@ const desktop: Desktop = {
   readSession: () => ipcRenderer.invoke('session:read'),
   writeSession: (session, leaving) => ipcRenderer.sendSync('session:write', session, leaving),
   platform: process.platform,
+  hashHistory: (filter, page) => ipcRenderer.invoke('hash:history', filter, page),
+  removeHashHistory: (command) => ipcRenderer.invoke('hash:remove-history', command),
   chooseHash: () => ipcRenderer.invoke('hash:choose'),
   hashes: (action, text, ticket) => ipcRenderer.invoke('hash:calculate', action, text, ticket),
   onHashProgress(run) {
@@ -152,6 +154,7 @@ const desktop: Desktop = {
   readJson: (id) => ipcRenderer.invoke('json:read', id),
   cancelJson: (id) => ipcRenderer.send('json:cancel', id),
   openText: () => ipcRenderer.invoke('document:open'),
+  exportQrPng: (action, data) => ipcRenderer.invoke('document:qr-png', action, data),
   saveText: (text, name) => ipcRenderer.invoke('document:save', text, name),
   onCommand(run) {
     const listener = (_: Electron.IpcRendererEvent, command: string) => {

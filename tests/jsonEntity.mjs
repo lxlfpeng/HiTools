@@ -84,6 +84,14 @@ try {
   await p.getByLabel('搜索工具').press('Enter')
   await page.waitFor()
   assert.equal(await entity.getAttribute('aria-current'), 'page')
+  for (const name of ['正则表达式', '加解密']) {
+    await side('工具总览').click()
+    await p.getByLabel('搜索工具').fill('')
+    assert.ok(await p.getByRole('heading', { name: /^待开发\s*\d+$/ }).isVisible())
+    await side(name).click()
+    await p.getByRole('region', { name, exact: true }).getByText('功能待开发', { exact: true }).waitFor()
+    assert.equal(await p.getByRole('dialog').count(), 0)
+  }
   assert.deepEqual(errors, [])
   console.log('PASS JSON entity navigation, search and draft isolation')
 } finally {

@@ -1,0 +1,121 @@
+.diff-page {
+  .diff-edit:not([hidden]) {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+  }
+  .flat-toolbar {
+    padding: 0 16px;
+    gap: 8px;
+  }
+  .diff-panes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 5px 16px 14px;
+    gap: 14px;
+    flex: 1;
+    min-height: 0;
+    .flat-column {
+      min-height: 0;
+    }
+    .flat-row span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      user-select: text;
+    }
+    .flat-row button {
+      flex: none;
+    }
+    small {
+      min-height: 16px;
+      overflow: auto;
+      max-height: 72px;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+      user-select: text;
+    }
+    textarea,
+    .diff-scroll {
+      font:
+        14px/1.55 Menlo,
+        Consolas,
+        monospace;
+    }
+  }
+  .diff-scroll {
+    flex: 1;
+    min-height: 0;
+    background: var(--code-bg);
+    color: var(--code-text);
+    border: 1px solid var(--box-line);
+    border-radius: 8px;
+    overflow: scroll;
+    overflow-anchor: none;
+    tab-size: 4;
+    &:focus-visible {
+      outline: 1px solid var(--underline);
+    }
+    > div {
+      width: max-content;
+      min-width: 100%;
+    }
+  }
+  .diff-line {
+    position: relative;
+    white-space: pre;
+    line-height: 24px;
+    user-select: text;
+    padding-right: 12px;
+    --shade: transparent;
+    background: color-mix(in srgb, var(--shade) 18%, transparent);
+    &.added {
+      --shade: #18b95e;
+    }
+    &.removed {
+      --shade: #f24e55;
+    }
+    &.modified {
+      --shade: #fcb520;
+    }
+    &.gap {
+      background: var(--tone);
+    }
+    &.current {
+      box-shadow: inset 0 0 0 1px var(--underline);
+    }
+    mark {
+      background: color-mix(in srgb, var(--shade) 36%, transparent);
+      color: inherit;
+    }
+  }
+  .diff-number {
+    display: inline-block;
+    position: sticky;
+    left: 0;
+    user-select: none;
+    text-align: right;
+    font-size: 12px;
+    vertical-align: top;
+    padding-right: 20px;
+    width: 68px;
+    height: 100%;
+    margin-right: 10px;
+    background: color-mix(in srgb, var(--shade) 22%, var(--code-bg));
+    color: var(--hint);
+    border-right: 1px solid var(--gutter-line);
+    button {
+      position: absolute;
+      right: 0;
+      top: 0;
+      height: 100%;
+      width: 19px;
+      font-size: 10px;
+    }
+    button:hover {
+      color: var(--accent-link);
+      background: var(--hover);
+    }
+  }
+}

@@ -10,26 +10,43 @@ export function useCommand(id: string, run: (cmd: string) => void) {
 export function Tabs({
   items,
   index,
+  disabled,
   select
 }: {
   items: string[]
   index: number
+  disabled?: number
   select: (i: number) => void
 }) {
   return (
     <div className="flat-tabs" role="tablist">
       {items.map((name, i) => (
-        <button key={name} role="tab" aria-selected={i === index} onClick={() => select(i)}>
+        <button
+          key={name}
+          role="tab"
+          disabled={i === disabled}
+          aria-selected={i === index}
+          onClick={() => select(i)}
+        >
           {name}
         </button>
       ))}
     </div>
   )
 }
-export function Copy({ value, label = '复制' }: { value: string; label?: string }) {
+export function Copy({
+  value,
+  label = '复制',
+  className
+}: {
+  value: string
+  label?: string
+  className?: string
+}) {
   const [status, set] = useState('')
   return (
     <button
+      className={className}
       disabled={!value}
       onClick={async () => {
         try {

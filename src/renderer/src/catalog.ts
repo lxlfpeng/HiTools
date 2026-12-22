@@ -16,6 +16,7 @@ import {
   KeyRound,
   LockKeyhole,
   PackageSearch,
+  RectangleEllipsis,
   QrCode,
   Smartphone,
   TextCursorInput,
@@ -75,7 +76,8 @@ export const tools: Tool[] = [
     icon: Code2,
     accent: 'green',
     summary: '整理代码缩进与排版',
-    keywords: 'format code html xml daima'
+    keywords: 'format code html xml sql css javascript js yaml yml daima',
+    view: lazy(() => import('./features/Code'))
   },
   {
     id: 'timestamp',
@@ -117,7 +119,8 @@ export const tools: Tool[] = [
     sidebarIcon: Columns2,
     accent: 'blue',
     summary: '对比文本与 JSON 差异',
-    keywords: 'text diff compare duibi'
+    keywords: 'text diff compare duibi 文本对比 文本比较 JSON 对比 JSON对比 JSON比较 差异',
+    view: lazy(() => import('./features/Diff'))
   },
   {
     id: 'regex',
@@ -125,8 +128,9 @@ export const tools: Tool[] = [
     group: 'string',
     icon: Asterisk,
     accent: 'purple',
-    summary: '测试正则表达式与匹配结果',
-    keywords: 'regex regexp 匹配'
+    summary: '功能待开发',
+    keywords: 'regex regexp 测试 匹配结果',
+    planned: true
   },
   {
     id: 'hash',
@@ -135,7 +139,7 @@ export const tools: Tool[] = [
     icon: Hash,
     accent: 'green',
     summary: '计算与校验文本、文件哈希',
-    keywords: 'sha-256 sha256 sha512 sha1 md5 haxi',
+    keywords: 'sha-256 sha256 sha512 sha1 md5 haxi 文本哈希 文件哈希 历史记录 校验',
     view: lazy(() => import('./features/Hash'))
   },
   {
@@ -144,8 +148,9 @@ export const tools: Tool[] = [
     group: 'security',
     icon: LockKeyhole,
     accent: 'orange',
-    summary: '文本加密与解密',
-    keywords: 'aes encrypt decrypt'
+    summary: '功能待开发',
+    keywords: 'aes encrypt decrypt 文本加密与解密',
+    planned: true
   },
   {
     id: 'qr',
@@ -154,7 +159,18 @@ export const tools: Tool[] = [
     icon: QrCode,
     accent: 'cyan',
     summary: '把链接或文本转为二维码',
-    keywords: 'qr qrcode erweima'
+    keywords: 'qr qrcode erweima 网址 链接 文本 PNG 纠错',
+    view: lazy(() => import('./features/Qr'))
+  },
+  {
+    id: 'password',
+    title: '密码生成器',
+    group: 'generate',
+    icon: RectangleEllipsis,
+    accent: 'purple',
+    summary: '生成随机密码、易记密码和 PIN',
+    keywords: 'password passphrase pin mima shengcheng 随机 口令 数字密码',
+    view: lazy(() => import('./features/Password'))
   },
   {
     id: 'uuid',
@@ -174,7 +190,8 @@ export const tools: Tool[] = [
     icon: Smartphone,
     accent: 'green',
     summary: '管理设备、应用与文件',
-    keywords: 'android 安卓 安装 截图 apk 概览 进程 性能 终端 布局 屏幕 实时投屏 scrcpy 截屏 录屏 MP4 日志 logcat shell',
+    keywords:
+      'android 安卓 安装 截图 apk 概览 进程 性能 终端 布局 屏幕 实时投屏 scrcpy 截屏 录屏 MP4 日志 logcat shell',
     view: lazy(() => import('./features/adb/Adb'))
   },
   {

@@ -1,0 +1,48 @@
+.qr-page {
+  padding: 10px 16px 16px;
+  gap: 10px;
+  .flat-toolbar {
+    padding: 0;
+    gap: 10px;
+  }
+  select {
+    margin-left: 7px;
+    background: var(--btn);
+    border: 1px solid var(--btn-line);
+    color: var(--text);
+    border-radius: 5px;
+    padding: 4px 6px;
+    font: inherit;
+  }
+  .qr-panes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    flex: 1;
+    min-height: 0;
+    .flat-column {
+      min-height: 0;
+    }
+  }
+  .qr-preview {
+    display: grid;
+    place-items: center;
+    min-height: 0;
+    flex: 1;
+    padding: 16px;
+    border-radius: 8px;
+    background: var(--tone);
+    container-type: size;
+    canvas {
+      width: min(100cqw, 100cqh);
+      height: min(100cqw, 100cqh);
+      image-rendering: pixelated;
+    }
+    > div {
+      display: grid;
+      justify-items: center;
+      text-align: center;
+      gap: 10px;
+    }
+  }
+}

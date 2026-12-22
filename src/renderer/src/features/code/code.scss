@@ -1,0 +1,68 @@
+.code-page {
+  .flat-toolbar {
+    padding: 0 16px;
+    gap: 12px;
+  }
+  select {
+    margin-left: 6px;
+    color: var(--text);
+    background: var(--btn);
+    border: 1px solid var(--btn-line);
+    border-radius: 5px;
+    padding: 4px;
+  }
+  .flat-split {
+    margin: 5px 16px 10px;
+  }
+  .flat-column:first-child {
+    padding-right: 5px;
+  }
+  .flat-column:last-child {
+    padding-left: 5px;
+  }
+  > small {
+    margin: 0 16px 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 68px;
+    overflow: auto;
+    user-select: text;
+  }
+  .format-editor {
+    flex: 1;
+    min-height: 0;
+    border: 1px solid var(--box-line);
+    border-radius: 8px;
+    overflow: hidden;
+    &:focus-within {
+      border-color: var(--underline);
+    }
+    .cm-editor {
+      height: 100%;
+      font-size: 14px;
+      background: var(--code-bg);
+      color: var(--code-text);
+    }
+    .cm-scroller {
+      overflow: auto;
+      font-family: Menlo, Consolas, monospace;
+      line-height: 1.55;
+    }
+    .cm-gutters {
+      background: var(--code-bg);
+      color: var(--gutter);
+      border-color: var(--gutter-line);
+    }
+    .cm-content {
+      padding: 8px 0;
+      caret-color: var(--code-text);
+      user-select: text;
+    }
+    .cm-line {
+      padding: 0 9px;
+    }
+    .cm-placeholder {
+      color: var(--muted);
+    }
+  }
+}

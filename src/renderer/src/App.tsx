@@ -34,7 +34,8 @@ const keys = [
   ['搜索工具', 'K'],
   ['展开或收起侧栏', 'B'],
   ['打开设置', ','],
-  ['快捷键', '/']
+  ['快捷键', '/'],
+  ['代码格式化或开始对比', 'Enter']
 ]
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 
@@ -155,7 +156,7 @@ function Overview({ route }: { route: string }) {
         />
         <Cards
           items={pending}
-          title={planned ? (pending.length === 1 ? '待开发' : '待开发与待迁移') : '待迁移'}
+          title={planned ? (pending.every((tool) => tool.planned) ? '待开发' : '待开发与待迁移') : '待迁移'}
         />
         {!items.length && (
           <div className="empty">
@@ -282,9 +283,11 @@ export default function App() {
   useEffect(
     () =>
       window.desktop.onCommand((command) => {
+        if (['tool:format', 'tool:diff', 'tool:qr', 'tool:password'].includes(command)) go(command.slice(5))
         if (
           route !== 'json' &&
-          (command === 'new' || (command === 'open' && !['hash', 'text', 'apk'].includes(route)))
+          (command === 'new' ||
+            (command === 'open' && !['hash', 'text', 'format', 'diff', 'apk'].includes(route)))
         ) {
           go('json')
           useApp.setState({ pendingJson: command })

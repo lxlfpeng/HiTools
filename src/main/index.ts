@@ -105,7 +105,7 @@ else {
     })
     const saving = installDocuments(() => main)
     installSessions(profile, () => main, saving)
-    installHashes(() => main)
+    installHashes(() => main, profile)
     installApkCenter(() => main, profile)
     installAdb(() => main)
     const command = (label: string, accelerator: string, id: string) => ({
@@ -136,7 +136,15 @@ else {
       { role: 'editMenu', label: '编辑', id: 'edit' },
       {
         label: '工具',
-        submenu: [command('切换布局', 'Ctrl+L', 'layout'), command('新建标签', 'Ctrl+N', 'new')]
+        submenu: [
+          command('切换布局', 'Ctrl+L', 'layout'),
+          command('新建标签', 'Ctrl+N', 'new'),
+          { type: 'separator' },
+          { label: '代码格式化', click: () => main?.webContents.send('document:command', 'tool:format') },
+          { label: '内容对比', click: () => main?.webContents.send('document:command', 'tool:diff') },
+          { label: '二维码生成', click: () => main?.webContents.send('document:command', 'tool:qr') },
+          { label: '密码生成器', click: () => main?.webContents.send('document:command', 'tool:password') }
+        ]
       },
       { role: 'viewMenu', label: '视图' },
       { role: 'windowMenu', label: '窗口' }
