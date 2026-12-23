@@ -5,8 +5,14 @@ import { settings, addRecent } from '../src/shared/settings.ts'
 test('malformed settings use safe defaults and extra fields are discarded', () => {
   const initial = settings(null)
   assert.equal(initial.theme, 'system')
-  assert.deepEqual(settings({ theme: 'red', compact: 1, favorites: 'bad', payload: 'secret' }), initial)
-  assert.deepEqual(settings({ favorites: ['json', 'json', '../../x', 9, 'jwt'] }).favorites, ['json', 'jwt'])
+  assert.deepEqual(settings({ theme: 'red', compact: 1, payload: 'secret' }), initial)
+  assert.deepEqual(settings({ recent: ['json', 'json', '../../x', 9, 'jwt'] }).recent, ['json', 'jwt'])
+})
+
+test('legacy favorites are discarded without affecting other preferences', () => {
+  const prefs = { layout: 'list', folded: ['dev'], recent: ['json'] }
+  assert.deepEqual(settings({ ...prefs, favorites: ['jwt'] }), settings(prefs))
+  assert.ok(!('favorites' in settings()))
 })
 test('recent IDs are unique, newest first, and erased if disabled', () => {
   assert.deepEqual(addRecent(['jwt', 'text', 'json'], 'text'), ['text', 'jwt', 'json'])

@@ -18,6 +18,7 @@ import {
   listFiles,
   revealDownload,
   sourceVersion,
+  transferring,
   transferHistory
 } from './files'
 import { createHash } from 'node:crypto'
@@ -1109,4 +1110,5 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
   ipcMain.on('adb:stop', (e, id: string) => {
     if (valid(e)) stop(id)
   })
+  return () => recordingInProgress() || savingCapture() || casts.active() || transferring()
 }

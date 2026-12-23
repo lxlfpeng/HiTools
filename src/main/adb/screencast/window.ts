@@ -400,6 +400,7 @@ export function castWindows(dex: string, notifyLibrary: () => void) {
   }
   return {
     open,
+    active: () => windows.size > 0,
     detach: (serial: string) => windows.get(serial)?.detach(),
     close: (serial: string) => windows.get(serial)?.close(),
     reset: () => windows.forEach(({ close }) => close())

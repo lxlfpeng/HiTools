@@ -1,3 +1,4 @@
+import { AppUpdates, UpdateSettings } from './components/AppUpdates'
 import { toggleSession } from './features/json-ui/session'
 import './styles/widgets.scss'
 import './styles/dialog.scss'
@@ -16,14 +17,13 @@ import {
   PanelLeftOpen,
   Search,
   Settings,
-  Star,
   Sun,
   X,
   Boxes
 } from 'lucide-react'
 import { groups, tools, lookup, filterTools, type Tool } from './catalog'
-import { useApp, toggleFavorite } from './store'
-import { ToolNavigation, pages } from './components/ToolNavigation'
+import { useApp } from './store'
+import { ToolNavigation } from './components/ToolNavigation'
 import { Artwork } from './components/Artwork'
 import logo from './assets/hitools.png'
 import type { Theme } from '../../shared/settings'
@@ -39,22 +39,6 @@ const keys = [
 ]
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 
-function Favorite({ tool }: { tool: Tool }) {
-  const active = useApp((state) => state.prefs.favorites.includes(tool.id))
-  const label = (active ? '取消收藏' : '收藏') + tool.title
-  return (
-    <button
-      title={label}
-      aria-label={label}
-      aria-pressed={active}
-      className="star icon"
-      onClick={() => toggleFavorite(tool.id)}
-    >
-      <Star size={16} fill={active ? 'currentColor' : 'none'} />
-    </button>
-  )
-}
-
 function Cards({ items, title }: { items: Tool[]; title: string }) {
   const { prefs, go } = useApp()
   if (!items.length) return null
@@ -66,37 +50,59 @@ function Cards({ items, title }: { items: Tool[]; title: string }) {
       </h2>
       <div className={'cards ' + prefs.layout}>
         {items.map((tool) => (
-          <article key={tool.id} className="card">
-            <button className="entry" onClick={() => go(tool.id)}>
-              <span className={'tile ' + tool.accent}>
-                <tool.icon size={23} />
-              </span>
-              <span className="labels">
-                <b>{tool.title}</b>
-                <span>{tool.summary}</span>
-              </span>
-            </button>
-            <Favorite tool={tool} />
-          </article>
+          <button key={tool.id} className="card" onClick={() => go(tool.id)}>
+            <span className={'tile ' + tool.accent}>
+              <tool.icon size={23} />
+            </span>
+            <span className="labels">
+              <b>{tool.title}</b>
+              <span>{tool.summary}</span>
+            </span>
+          </button>
         ))}
       </div>
     </section>
   )
 }
 
-function Overview({ route }: { route: string }) {
-  const { prefs, search, query, go, update, show } = useApp()
-  const ids = route === 'favorites' ? prefs.favorites : route === 'recent' ? prefs.recent : null
-  const scope = ids ? ids.map(lookup).filter((tool) => tool !== undefined) : tools
-  const items = filterTools(scope, query)
-  const home = route === 'home'
-  const recent = route === 'recent'
-  const title = [...pages, ...groups].find((page) => page.id === route)!.title
+function RecentTools() {
+  const { prefs, go, update } = useApp()
+  const recent = prefs.recent
+    .map(lookup)
+    .filter((tool) => tool !== undefined)
+    .slice(0, 6)
+  if (!recent.length) return null
+  return (
+    <section className="section" aria-labelledby="recent-title">
+      <div className="recent-header">
+        <h2 id="recent-title">最近使用</h2>
+        <button className="link" onClick={() => update({ recent: [] })}>
+          清空记录
+        </button>
+      </div>
+      <div className="recent-tools">
+        {recent.map((tool) => (
+          <button key={tool.id} onClick={() => go(tool.id)}>
+            <span className={'tile ' + tool.accent}>
+              <tool.icon size={16} />
+            </span>
+            {tool.title}
+          </button>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function Overview() {
+  const { prefs, search, query, go, update } = useApp()
+  const items = filterTools(tools, query)
+  const searching = !!query.trim()
   return (
     <>
-      <header className={'hero' + (home ? '' : ' small')}>
-        {home && <Artwork />}
-        <h1>{home ? '开发者工具箱' : title}</h1>
+      <header className="hero">
+        <Artwork />
+        <h1>开发者工具箱</h1>
         <label className="search">
           <Search size={18} />
           <input
@@ -105,7 +111,7 @@ function Overview({ route }: { route: string }) {
             autoComplete="off"
             value={query}
             aria-label="搜索工具"
-            placeholder={home ? '搜索工具名称或关键词' : '在' + title + '中搜索'}
+            placeholder="搜索工具名称或关键词"
             onChange={(e) => search(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return
@@ -126,13 +132,9 @@ function Overview({ route }: { route: string }) {
           )}
         </label>
       </header>
+      {!searching && prefs.trackRecent && <RecentTools />}
       <div className="catalog">
         <div className="views">
-          {recent && scope.length > 0 && (
-            <button className="link" onClick={() => update({ recent: [] })}>
-              清空记录
-            </button>
-          )}
           <div className="segment">
             {(['grid', 'list'] as const).map((layout, i) => (
               <button
@@ -147,35 +149,14 @@ function Overview({ route }: { route: string }) {
             ))}
           </div>
         </div>
-        <Cards
-          items={items}
-          title={query ? '搜索结果' : recent ? '使用记录' : route === 'favorites' ? '已收藏' : '可用工具'}
-        />
+        <Cards items={items} title={searching ? '搜索结果' : '可用工具'} />
         {!items.length && (
           <div className="empty">
             <Boxes size={36} strokeWidth={1.4} />
-            <h3>
-              {query
-                ? '没有匹配的工具'
-                : !recent
-                  ? '还没有收藏的工具'
-                  : prefs.trackRecent
-                    ? '还没有使用记录'
-                    : '最近使用已关闭'}
-            </h3>
-            {query ? (
-              <button className="link" onClick={() => search('')}>
-                清空搜索
-              </button>
-            ) : recent && !prefs.trackRecent ? (
-              <button className="link" onClick={() => show('settings')}>
-                打开设置
-              </button>
-            ) : (
-              <button className="link" onClick={() => go('home')}>
-                浏览全部工具
-              </button>
-            )}
+            <h3>没有匹配的工具</h3>
+            <button className="link" onClick={() => search('')}>
+              清空搜索
+            </button>
           </div>
         )}
       </div>
@@ -184,7 +165,7 @@ function Overview({ route }: { route: string }) {
 }
 
 function Dialogs() {
-  const { dialog, show, update, prefs, version, restoreJson } = useApp()
+  const { dialog, show, update, prefs, restoreJson } = useApp()
   const settings = dialog === 'settings'
   if (!dialog) return null
   return (
@@ -229,12 +210,7 @@ function Dialogs() {
               }}
             />
           </div>
-          <div className="option">
-            <span>
-              HiTools<small>版本 {version}</small>
-            </span>
-            <img width={42} src={logo} alt="" />
-          </div>
+          <UpdateSettings />
         </>
       ) : (
         keys.map(([title, key]) => (
@@ -258,7 +234,7 @@ export default function App() {
   const current = lookup(route)
   const visited = useRef(new Set<string>())
   if (current) visited.current.add(current.id)
-  const category = [...pages, ...groups].find((page) => page.id === (current?.group ?? route))!
+  const category = groups.find((group) => group.id === current?.group)
   const content = useRef<HTMLElement>(null)
   useEffect(() => {
     if (useApp.getState().sessionError) alertUser('无法恢复上次会话', '已保留原会话。')
@@ -274,7 +250,8 @@ export default function App() {
           route !== 'json' &&
           route !== 'markdown' &&
           (command === 'new' ||
-            (command === 'open' && !['hash', 'text', 'format', 'diff', 'apk', 'exif', 'compress', 'qr'].includes(route)))
+            (command === 'open' &&
+              !['hash', 'text', 'format', 'diff', 'apk', 'exif', 'compress', 'qr'].includes(route)))
         ) {
           go('json')
           useApp.setState({ pendingJson: command })
@@ -342,12 +319,19 @@ export default function App() {
       >
         <aside>
           {!toggleInBar && <div className="chrome">{sidebarToggle}</div>}
-          <button className="brand" title="HiTools" onClick={() => go('home')}>
+          <button
+            className="brand"
+            title="返回首页"
+            aria-label="HiTools 返回首页"
+            aria-current={route === 'home' ? 'page' : undefined}
+            onClick={() => go('home')}
+          >
             <img src={logo} alt="" />
             <strong>HiTools</strong>
           </button>
           <ToolNavigation route={route} />
           <footer>
+            <AppUpdates />
             <button className="nav" title="设置" onClick={() => show('settings')}>
               <Settings />
               <span>设置</span>
@@ -370,7 +354,7 @@ export default function App() {
               <ChevronRight />
             </button>
             <span className="crumb">
-              {category.title}
+              {category?.title ?? '首页'}
               {current && (
                 <>
                   <ChevronRight size={14} />
@@ -388,11 +372,10 @@ export default function App() {
             >
               {dark ? <Sun /> : <Moon />}
             </button>
-            {current && <Favorite tool={current} />}
           </div>
           {failed && <div role="alert">设置无法保存，重新启动后可能丢失。</div>}
           <main ref={content} className={current ? 'workspace-page' : ''}>
-            {!current && <Overview route={route} />}
+            {!current && <Overview />}
             {tools
               .filter((tool) => visited.current.has(tool.id))
               .map((tool) => {

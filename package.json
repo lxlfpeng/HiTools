@@ -1,7 +1,7 @@
 {
   "name": "hitools",
   "productName": "HiTools",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "HiTools 开发者工具箱",
   "author": "HiTools",
   "private": true,
@@ -26,6 +26,7 @@
     "test:exif": "npm run build && node tests/exifWindow.mjs",
     "test:password": "npm run build && node tests/passwordWindow.mjs",
     "test:code-diff": "npm run build && node tests/codeDiff.mjs",
+    "test:updates": "npm run build && node tests/appUpdateWindow.mjs",
     "test:smoke": "npm run build && node tests/smoke.mjs",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder",

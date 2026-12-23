@@ -15,6 +15,16 @@ window.addEventListener('message', (e) => {
 })
 let importVersion = 0
 const desktop: Desktop = {
+  updates: {
+    run: (action) => ipcRenderer.invoke('updates:run', action),
+    listen(receive) {
+      const listener = (_: Electron.IpcRendererEvent, state: Parameters<typeof receive>[0]) => receive(state)
+      ipcRenderer.on('updates:state', listener)
+      return () => {
+        ipcRenderer.removeListener('updates:state', listener)
+      }
+    }
+  },
   compression: {
     choose: () => ipcRenderer.invoke('compress:choose'),
     async add(file) {

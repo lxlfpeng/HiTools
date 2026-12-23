@@ -5,8 +5,8 @@ export interface Settings {
   compact: boolean
   folded: string[]
   layout: 'grid' | 'list'
-  favorites: string[]
   trackRecent: boolean
+  autoCheckUpdates: boolean
   recent: string[]
 }
 export interface JsonFile {
@@ -14,6 +14,7 @@ export interface JsonFile {
   name: string
 }
 export interface Desktop {
+  updates: import('./appUpdates').UpdateBridge
   compression: import('./compression').CompressionBridge
   http: import('./http').HttpBridge
   markdown: import('./markdown').MarkdownBridge
@@ -68,8 +69,8 @@ export function settings(input?: unknown): Settings {
     compact: data.compact === true,
     folded: ids(data.folded),
     layout: data.layout === 'list' ? 'list' : 'grid',
-    favorites: ids(data.favorites),
     trackRecent: data.trackRecent !== false,
+    autoCheckUpdates: data.autoCheckUpdates !== false,
     recent: data.trackRecent === false ? [] : ids(data.recent).slice(0, 10)
   }
 }

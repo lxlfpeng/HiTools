@@ -162,6 +162,12 @@ async function commitDownload(temp: string, dest: string, version?: string) {
 
 // Keep transfers even when Files hasn't mounted yet, including APK exports.
 const histories = new Map<string, Map<string, Transfer>>()
+export function transferring() {
+  for (const history of histories.values()) {
+    for (const row of history.values()) if (row.status === '传输中') return true
+  }
+  return false
+}
 export function clearTransfers(serial?: string) {
   if (serial === undefined) histories.clear()
   else histories.delete(serial)

@@ -69,11 +69,3 @@ export const useApp = create<State>((set, get) => ({
   search: (query) => set({ query }),
   show: (dialog) => set({ dialog })
 }))
-
-export function toggleFavorite(id: string) {
-  const {
-    prefs: { favorites },
-    update
-  } = useApp.getState()
-  update({ favorites: favorites.includes(id) ? favorites.filter((item) => item !== id) : [...favorites, id] })
-}

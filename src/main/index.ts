@@ -1,3 +1,4 @@
+import { installAppUpdates } from './appUpdateIpc'
 import { installCompression } from './compression/ipc'
 import { installHttp } from './httpIpc'
 import { installMarkdown } from './markdown'
@@ -114,7 +115,8 @@ else {
     installHashes(() => main, profile)
     installApkCenter(() => main, profile)
     installHttp(() => main)
-    installAdb(() => main)
+    const deviceBusy = installAdb(() => main)
+    installAppUpdates(() => main, profile, () => loadSettings().autoCheckUpdates, deviceBusy)
     const command = (label: string, accelerator: string, id: string) => ({
       label,
       accelerator,
