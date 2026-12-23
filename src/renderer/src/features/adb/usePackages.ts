@@ -1,5 +1,11 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
-import type { AdbResults, Package, PackageAction, PackageResult } from '../../../../shared/adb'
+import type {
+  AdbResults,
+  InstallOptions,
+  Package,
+  PackageAction,
+  PackageResult
+} from '../../../../shared/adb'
 import { bridge, reason, useDevice } from './common'
 
 export const PackageReports = createContext<(user: string, result: PackageResult) => void>(() => {})
@@ -209,16 +215,17 @@ export function usePackages(all: boolean, detailId?: string) {
       }
     })
   }
-  function install(files?: File[]) {
+  function install(options: InstallOptions, files?: File[]) {
     if (!user || reading) return
     return perform(async () => {
       const unsubscribe = watchProgress(user)
       try {
-        const apks = files?.filter((file) => /\.apk$/i.test(file.name))
-        if (apks && !apks.length) throw Error('请拖入 APK 文件')
+        const apks = files?.filter((file) => /\.apks?$/i.test(file.name))
+        if (apks && !apks.length) throw Error('请拖入 APK 或 APKS 文件')
+        if (options.split && files && apks?.length !== files.length) throw Error('合并安装仅支持 APK 文件')
         const result = apks
-          ? await bridge.installDrop(serial, user, apks)
-          : await bridge.run(serial, 'install', '', user)
+          ? await bridge.installDrop(serial, user, apks, options)
+          : await bridge.run(serial, 'install', JSON.stringify(options), user)
         if (typeof result === 'string') return result
         report(user, result)
         return result.summary

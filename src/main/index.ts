@@ -7,7 +7,8 @@ import { installSessions } from './sessions'
 import { installApkCenter } from './apkCenter'
 import { installHashes } from './hashes'
 import { installDocuments } from './documents'
-import { app, BrowserWindow, ipcMain, Menu, MenuItem, nativeTheme, protocol, session } from 'electron'
+import { fitWindowBounds } from './windowBounds'
+import { app, BrowserWindow, ipcMain, Menu, MenuItem, nativeTheme, protocol, screen, session } from 'electron'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { settings } from '../shared/settings'
@@ -19,15 +20,19 @@ protocol.registerSchemesAsPrivileged([
   }
 ])
 const mac = process.platform === 'darwin'
-// Keep the existing profile so upgrades retain preferences and saved sessions.
+const devURL = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
+// Keep development restarts and single-instance locking separate from installed builds.
 const profile =
-  app.commandLine.getSwitchValue('user-data-dir') || join(app.getPath('appData'), 'HiTools-Electron')
+  app.commandLine.getSwitchValue('user-data-dir') ||
+  join(app.getPath('appData'), devURL ? 'HiTools-Electron-Dev' : 'HiTools-Electron')
 mkdirSync(profile, { recursive: true })
 app.setPath('userData', profile)
 app.setPath('sessionData', profile)
 app.setName('HiTools')
 const file = join(profile, 'preferences.json')
-const devURL = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
+const boundsFile = join(profile, 'window-size.json')
+const defaultSize = { width: 1508, height: 916 }
+const minSize = { minWidth: 900, minHeight: 610 }
 let main: BrowserWindow | null = null
 
 function loadSettings() {
@@ -38,12 +43,29 @@ function loadSettings() {
   }
 }
 
+function loadWindowState() {
+  const primary = screen.getPrimaryDisplay().workArea
+  const defaultWindowState = { bounds: fitWindowBounds(defaultSize, primary, []), maximized: false }
+  try {
+    const { x, y, width, height, maximized } = JSON.parse(readFileSync(boundsFile, 'utf8'))
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height)) return defaultWindowState
+    if (width < minSize.minWidth || height < minSize.minHeight) return defaultWindowState
+    const bounds = fitWindowBounds(
+      { x, y, width, height },
+      primary,
+      screen.getAllDisplays().map((display) => display.workArea)
+    )
+    return { bounds, maximized: maximized === true }
+  } catch {
+    return defaultWindowState
+  }
+}
+
 function createWindow() {
+  const saved = loadWindowState()
   const win = new BrowserWindow({
-    width: 1190,
-    height: 800,
-    minWidth: 900,
-    minHeight: 610,
+    ...saved.bounds,
+    ...minSize,
     show: false,
     title: 'HiTools',
     autoHideMenuBar: true,
@@ -65,7 +87,34 @@ function createWindow() {
   main = win
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event) => event.preventDefault())
-  win.once('ready-to-show', () => win.show())
+  const initial = win.getNormalBounds()
+  // On macOS, minimizing a maximized window replaces its normal bounds with the zoomed frame.
+  let beforeMaximize: Electron.Rectangle | undefined
+  win.on('maximize', () => {
+    beforeMaximize ??= win.getNormalBounds()
+  })
+  win.on('unmaximize', () => {
+    if (!win.isMinimized()) beforeMaximize = undefined
+  })
+  win.once('ready-to-show', () => {
+    if (saved.maximized) win.maximize()
+    win.show()
+  })
+  win.on('close', (event) => {
+    if (event.defaultPrevented) return
+    const maximized = !win.isFullScreen() && (win.isMinimized() ? !!beforeMaximize : win.isMaximized())
+    const bounds = beforeMaximize && !win.isNormal() ? beforeMaximize : win.getNormalBounds()
+    const { x, y, width, height } = bounds
+    const unchanged =
+      x === initial.x && y === initial.y && width === initial.width && height === initial.height
+    if (unchanged && maximized === saved.maximized) return
+    try {
+      writeFileSync(boundsFile + '.tmp', JSON.stringify({ ...bounds, maximized }), { mode: 0o600 })
+      renameSync(boundsFile + '.tmp', boundsFile)
+    } catch (error) {
+      console.warn('无法保存主窗口状态', error)
+    }
+  })
   win.on('closed', () => {
     main = null
   })

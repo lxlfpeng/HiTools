@@ -77,6 +77,7 @@ h2 {
   }
 }
 .shell {
+  --chrome-height: 53px;
   --bg: #fff;
   --panel: #f6f7fa;
   --subtle: #f1f3f7;
@@ -123,7 +124,7 @@ h2 {
   }
 }
 .chrome {
-  height: 53px;
+  height: var(--chrome-height);
   flex: none;
   display: flex;
   align-items: center;
@@ -270,7 +271,8 @@ footer {
   border-top: 1px solid var(--line);
 }
 .compact {
-  grid-template-columns: 72px minmax(0, 1fr);
+  --sidebar-width: 72px;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   .nav {
     justify-content: center;
     padding: 0;
@@ -294,8 +296,18 @@ footer {
   aside .chrome {
     justify-content: center;
   }
-  &.mac .brand {
-    margin-top: 53px;
+  &.mac {
+    // Keep a continuous title bar behind all three native window controls.
+    > aside {
+      margin-top: var(--chrome-height);
+    }
+    .brand {
+      margin-block: 5px;
+    }
+    > .workspace > .bar {
+      margin-left: calc(-1 * var(--sidebar-width));
+      padding-left: calc(var(--sidebar-width) + 20px);
+    }
   }
 }
 @media (min-height: 865px) {

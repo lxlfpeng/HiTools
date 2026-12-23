@@ -74,6 +74,18 @@
       width: clamp(84px, 13cqw, 120px);
     }
   }
+  .device-toolbar button.quick-access {
+    flex: none;
+    width: auto;
+    padding: 0 4px;
+    gap: 4px;
+    &[aria-expanded='true'] {
+      background: var(--files-active);
+    }
+    svg:last-child {
+      width: 12px;
+    }
+  }
   .device-path {
     flex: 1;
     min-width: 0;

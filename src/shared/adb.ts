@@ -1,3 +1,4 @@
+import type { PerfMeta, PerfView, Recording as PerfRecording } from './performance'
 export interface Device {
   sessionId?: number
   transportId?: string
@@ -24,6 +25,16 @@ export interface Entry {
   thumbnail?: string
 }
 export type FileTarget = Pick<Entry, 'name' | 'dir' | 'bytes' | 'version' | 'sourceVersion'>
+export interface AppTools {
+  permissions: { name: string; label: string; granted: boolean; fixed: boolean }[]
+  activities: { name: string; enabled: boolean; allowed: boolean; permission?: string }[]
+}
+export interface InstallOptions {
+  replace: boolean
+  test: boolean
+  downgrade: boolean
+  split: boolean
+}
 export interface Package {
   id: string
   partial?: boolean
@@ -137,7 +148,12 @@ export type AdbProgram = {
   version: string
   protocol: number
 }
+export type QrPairProgress =
+  { stage: 'waiting'; payload: string; expiresAt: number } | { stage: 'pairing' | 'connecting' }
+
 export interface AdbResults {
+  qrPair: { host: string; serial?: string }
+  cancelQrPair: void
   devices: { path: string; devices: Device[] }
   openManager: void
   openCast: void
@@ -159,6 +175,7 @@ export interface AdbResults {
   overview: import('./adbOverview').DeviceOverview
   key: string
   font: string
+  quickSetting: string
   ports: string[]
   mapPort: string
   unmapPort: string
@@ -188,6 +205,12 @@ export interface AdbResults {
   appUser: string
   app: Package | null
   appInfo: string
+  appTools: AppTools
+  grantPermission: AppTools
+  revokePermission: AppTools
+  startActivity: string
+  appSettings: string
+  deepLink: string
   install: string | PackageResult
   launch: string
   thaw: string
@@ -211,6 +234,10 @@ export interface AdbResults {
   exportApk: string
   processes: { user: string; rows: ProcessRow[]; packageRevision: number }
   sample: Sample
+  perfControl: PerfView
+  perfHistory: PerfMeta[]
+  perfRead: PerfRecording
+  perfRemove: string
   layout: string
   textStyle: NativeTextStyle | null
   screenshot: Capture
@@ -274,6 +301,7 @@ export interface ApkChunk {
   bytes: Uint8Array<ArrayBuffer>
 }
 export interface AdbBridge {
+  onPerf: (receive: (serial: string, session: number, state: PerfView) => void) => () => void
   castInspect: <K extends 'layout' | 'display' | 'sample'>(
     kind: K,
     scope?: string
@@ -294,6 +322,7 @@ export interface AdbBridge {
   onApkProgress: (receive: (id: string, stage: string) => void) => () => void
   onManagerTheme: (receive: (theme: import('./settings').Theme) => void) => () => void
   onManager: (receive: (event: ManagerEvent) => void) => () => void
+  onQrPair: (receive: (id: string, progress: QrPairProgress) => void) => () => void
   onDevices: (receive: (list: DeviceList) => void) => () => void
   runFiles: (
     serial: string,
@@ -307,7 +336,12 @@ export interface AdbBridge {
     action: PackageAction,
     ids: string[]
   ) => Promise<PackageResult | null>
-  installDrop: (serial: string, user: string, files: File[]) => Promise<AdbResults['install']>
+  installDrop: (
+    serial: string,
+    user: string,
+    files: File[],
+    options?: InstallOptions
+  ) => Promise<AdbResults['install']>
   onPackageUpdate: (
     receive: (change: { serial: string; user: string; id: string; app: Package | null }) => void
   ) => () => void

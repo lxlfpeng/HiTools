@@ -98,7 +98,18 @@ export const overviewGroups = [
 ] as const
 
 export type OverviewField = (typeof overviewGroups)[number]['keys'][number]
+export const sleepTimeouts = [15000, 30000, 60000, 120000, 300000, 600000, 900000, 1800000, 3600000] as const
+export type QuickSetting =
+  | 'show_touches'
+  | 'pointer_location'
+  | 'debug.layout'
+  | 'accelerometer_rotation'
+  | 'night'
+  | 'screen_off_timeout'
+export type QuickSettings = Partial<Record<QuickSetting, string>>
+
 export type DeviceOverview = Record<OverviewField, string> & {
   adbUid: string
+  quick: QuickSettings
   usage: Partial<Record<'内存' | '内部存储', number>>
 }

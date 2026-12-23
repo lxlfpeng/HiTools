@@ -1,4 +1,4 @@
-import type { DeviceOverview } from '../../shared/adbOverview'
+import { sleepTimeouts, type DeviceOverview, type QuickSettings } from '../../shared/adbOverview.ts'
 import { metrics } from './protocol.ts'
 
 // Keep this a single read-only shell request. Filter service dumps on the device and
@@ -8,7 +8,9 @@ const probes = {
   density: 'wm density',
   global:
     "settings list global | grep -E '^(device_name|development_settings_enabled|adb_enabled|adb_wifi_enabled|http_proxy)='",
-  system: "settings --user current list system | grep -E '^(font_scale|system_locales)='",
+  system:
+    "settings --user current list system | grep -E '^(font_scale|system_locales|show_touches|pointer_location|accelerometer_rotation|screen_off_timeout)='",
+  night: 'cmd uimode night',
   navigation: 'settings --user current get secure navigation_mode',
   config: "cmd activity get-config | grep '^config:'",
   display: "dumpsys -t 2 display | grep -E 'mBaseDisplayInfo=DisplayInfo.*displayId 0,'",
@@ -158,6 +160,84 @@ function deviceType(emulator: boolean, characteristics: string) {
   )
 }
 
+function nightMode(text: string) {
+  return text
+    .match(/^Night mode:\s*(yes|no|auto|custom_schedule|custom_bedtime|custom)$/im)?.[1]
+    ?.toLowerCase()
+}
+
+function layoutFlag(value: string) {
+  if (/^(true|1|on|yes)$/i.test(value)) return '1'
+  if (/^(false|0|off|no)$/i.test(value)) return '0'
+}
+
+function readQuickSettings(
+  settings: Map<string, string>,
+  properties: Map<string, string>,
+  night: string
+): QuickSettings {
+  const flag = (value?: string) => (value === '1' || value === '0' ? value : undefined)
+  // Android omits untouched developer switches. Only default to off after a successful read.
+  const off = settings.has('font_scale') || settings.has('screen_off_timeout') ? '0' : undefined
+  const layout = properties.get('debug.layout') ?? (properties.size ? 'false' : '')
+  const timeout = settings.get('screen_off_timeout') || ''
+  return {
+    show_touches: flag(settings.get('show_touches') ?? off),
+    pointer_location: flag(settings.get('pointer_location') ?? off),
+    'debug.layout': layoutFlag(layout),
+    accelerometer_rotation: flag(settings.get('accelerometer_rotation')),
+    screen_off_timeout: /^\d+$/.test(timeout) && Number.isSafeInteger(+timeout) ? timeout : undefined,
+    night: nightMode(night)
+  }
+}
+
+export async function changeQuickSetting(
+  key: string,
+  value: string,
+  user: string,
+  shell: (command: string) => Promise<string>
+) {
+  if (!/^\d+$/.test(user)) throw Error('无法确认 Android 用户，请刷新概览')
+  let command: string
+  switch (key) {
+    case 'night':
+      if (!['yes', 'no'].includes(value)) throw Error('无效的深色模式')
+      command = 'cmd uimode night ' + value + ' >/dev/null && cmd uimode night'
+      break
+    case 'debug.layout':
+      if (!['0', '1'].includes(value)) throw Error('无效的布局边界开关')
+      // Notify running apps of the property change via IBinder.SYSPROPS_TRANSACTION.
+      command =
+        'setprop debug.layout ' +
+        (value === '1' ? 'true' : 'false') +
+        ' && { service call activity 1599295570 >/dev/null 2>&1; getprop debug.layout; }'
+      break
+    case 'screen_off_timeout':
+    case 'show_touches':
+    case 'pointer_location':
+    case 'accelerometer_rotation': {
+      const valid =
+        key === 'screen_off_timeout'
+          ? sleepTimeouts.some((ms) => String(ms) === value)
+          : ['0', '1'].includes(value)
+      if (!valid) throw Error('无效的设备设置值')
+      const settings = 'settings --user ' + user
+      command = settings + ' put system ' + key + ' ' + value + ' && ' + settings + ' get system ' + key
+      break
+    }
+    default:
+      throw Error('不支持的设备设置')
+  }
+  const result = await shell(command).catch((error) => {
+    if (/permission|securityexception|not allowed|denied|failed to set property/i.test(String(error)))
+      throw Error('设备拒绝修改，请检查调试权限或系统限制')
+    throw error
+  })
+  const actual = key === 'night' ? nightMode(result) : key === 'debug.layout' ? layoutFlag(result) : result
+  if (actual !== value) throw Error('设置未生效，请刷新概览并检查设备限制')
+  return actual
+}
+
 export function overview(data: string, serial: string): DeviceOverview {
   const [props, ...sections] = data.replace(/\r/g, '').split(/^__HITOOLS_([a-z]+)__$/m)
   const results = new Map<string, string>()
@@ -196,6 +276,7 @@ export function overview(data: string, serial: string): DeviceOverview {
   const cores = digits(read('cores'))
   return {
     adbUid: uid,
+    quick: readQuickSettings(settings, properties, read('night')),
     usage,
     序列号:
       properties.get('ro.serialno') || properties.get('ro.boot.serialno') || (wireless ? missing : serial),

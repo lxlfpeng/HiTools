@@ -1,3 +1,4 @@
+import { decodeQr } from './qrDecode.mjs'
 import { logPacket } from './fixtures/logcat.mjs'
 import { after, before, beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -106,6 +107,9 @@ beforeEach(async () => {
     'fail-apk',
     'wait-apk',
     'pulling-apk',
+    'qr-name',
+    'no-mdns',
+    'qr-secret',
     'wifi-delay',
     'read-error',
     'swap-wireless',
@@ -148,11 +152,15 @@ beforeEach(async () => {
     'reverse',
     'scanning',
     'listing',
+    'unavailable-folder',
     'preview-text',
     'packages',
     'frozen',
     'freeze-list',
     'ignore-change',
+    'camera-granted',
+    'deny-setting',
+    'quick-state',
     'dev.a.state',
     'dev.b.state',
     'service-error',
@@ -165,6 +173,7 @@ beforeEach(async () => {
   await write('initial-log', logPacket('preserved'))
   await write('mutations')
   await page.evaluate(() => {
+    localStorage.removeItem('adb.devices.wireless')
     localStorage.removeItem('adb.log.wrap')
     localStorage.removeItem('adb.process.onlyPackage')
     localStorage.removeItem('adb.application.layout')
@@ -639,6 +648,85 @@ async function overviewAction(name) {
   await moreItem(name).click()
 }
 
+test('overview quick settings change and read back all six options without a second device dump', async () => {
+  await text('Review Phone').waitFor()
+  const quick = panel.getByRole('group', { name: '快捷设置' })
+  const toggle = (name) => quick.getByRole('switch', { name, exact: true })
+  const mode = quick.getByRole('combobox', { name: '深色模式' })
+  const timeout = quick.getByRole('combobox', { name: '屏幕休眠时间' })
+  assert.equal(await timeout.inputValue(), '45000')
+  assert.equal(await mode.inputValue(), 'auto')
+  for (const [name, from] of [
+    ['显示触摸位置', false],
+    ['显示指针位置', true],
+    ['显示布局边界', false],
+    ['自动旋转', true]
+  ]) {
+    const control = toggle(name)
+    assert.equal(await control.getAttribute('aria-checked'), String(from))
+    await control.click()
+    await until(async () => (await control.getAttribute('aria-checked')) === String(!from))
+    await control.click()
+    await until(async () => (await control.getAttribute('aria-checked')) === String(from))
+  }
+  for (const value of ['yes', 'no']) {
+    await mode.selectOption(value)
+    await until(async () => (await mode.inputValue()) === value)
+    const row = panel.locator('.adb-overview section > div').filter({ hasText: '深色模式' })
+    assert.match(await row.innerText(), value === 'yes' ? /已开启/ : /未开启/)
+  }
+  await timeout.selectOption('120000')
+  await until(async () => (await timeout.inputValue()) === '120000')
+  const cmds = await read('mutations')
+  assert.match(cmds, /settings --user 0 put system show_touches 1/)
+  assert.match(cmds, /settings --user 0 put system pointer_location 0/)
+  assert.match(cmds, /setprop debug\.layout true.*service call activity 1599295570/)
+  assert.match(cmds, /settings --user 0 put system accelerometer_rotation 0/)
+  assert.match(cmds, /cmd uimode night yes/)
+  assert.match(cmds, /settings --user 0 put system screen_off_timeout 120000/)
+  assert.equal((await read('commands')).match(/__HITOOLS_size__/g)?.length, 1)
+  await button('刷新').click()
+  await until(async () => (await timeout.inputValue()) === '120000' && (await timeout.isEnabled()))
+})
+
+test('overview quick settings reject stale sessions, user changes, shell input and ignored writes', async () => {
+  await text('Review Phone').waitFor()
+  const session = (await run('', 'devices')).devices.find((d) => d.serial === 'review').sessionId
+  const change = (key, value, version = session + ':0') => run('review', 'quickSetting', key, value, version)
+  await assert.rejects(change('pointer_location', '1', '999999:0'), /连接已变化/)
+  for (const [key, value] of [
+    ['show_touches', '1; id'],
+    ['font_scale', '1'],
+    ['night', '0'],
+    ['debug.layout', '2'],
+    ['screen_off_timeout', '0'],
+    ['screen_off_timeout', '1e5']
+  ]) {
+    await assert.rejects(change(key, value))
+  }
+  await write('user', '10')
+  await assert.rejects(change('show_touches', '1'), /用户|user mismatch/)
+  assert.equal(await read('mutations'), '')
+  await write('user', '0')
+  const control = panel.getByRole('switch', { name: '显示触摸位置' })
+  await write('ignore-change')
+  await control.click()
+  await panel
+    .getByRole('status')
+    .getByText(/未生效/)
+    .waitFor()
+  assert.equal(await control.getAttribute('aria-checked'), 'false')
+  await rm(file('ignore-change'))
+  await write('deny-setting')
+  await control.click()
+  await panel.getByRole('status').getByText(/权限/).waitFor()
+  assert.equal(await control.getAttribute('aria-checked'), 'false')
+  await rm(file('deny-setting'))
+  await write('new-hardware')
+  await assert.rejects(change('show_touches', '1'), /身份已变化|连接已变化/)
+  assert.equal((await read('mutations')).trim().split('\n').length, 2)
+})
+
 test('overview pairs six groups and copies every field with unabridged values in display order', async () => {
   await text('Review Phone').waitFor()
   const groups = panel.locator('.adb-overview section')
@@ -979,19 +1067,179 @@ test('device manager previews, filters and switches without tearing down the mai
   assert.equal(await run('review', 'appUser'), '0')
 })
 
+async function pairingQr(win) {
+  const canvas = win.getByRole('img', { name: '无线调试配对二维码' })
+  await canvas.waitFor()
+  const { pixels, size } = await canvas.evaluate((c) => {
+    const data = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
+    return { size: c.width, pixels: Array.from(data.filter((_, i) => i % 4 === 0)) }
+  })
+  const code = decodeQr(Uint8ClampedArray.from(pixels), size).text
+  const match = /^WIFI:T:ADB;S:(studio-[\w-]+);P:([\w-]+);;$/.exec(code)
+  assert.ok(match)
+  return { name: match[1], secret: match[2] }
+}
+
+test('wireless pairing uses one fixed-size dialog and stops QR discovery while editing a code', async () => {
+  const mgr = await openManager()
+  try {
+    await app.evaluate(({ BrowserWindow }) => {
+      const manager = BrowserWindow.getAllWindows().find((win) => win.getTitle() === '设备连接')
+      manager.setSize(...manager.getMinimumSize())
+    })
+    const toolbar = mgr.locator('.device-toolbar')
+    assert.equal(await toolbar.getByRole('button', { name: /配对/ }).count(), 1)
+    await mgr.getByLabel('IP 地址', { exact: true }).fill('192.168.0.1')
+    await toolbar.getByRole('button', { name: '无线配对', exact: true }).click()
+    const modal = mgr.getByRole('dialog', { name: '无线配对' })
+    const qr = modal.getByRole('tab', { name: '扫码配对' })
+    const manual = modal.getByRole('tab', { name: '配对码配对' })
+    const first = await pairingQr(mgr)
+    assert.equal(await qr.getAttribute('aria-selected'), 'true')
+    const bounds = await modal.boundingBox()
+    const fits = () =>
+      modal.evaluate((el) => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth)
+    assert.ok(await fits())
+    await manual.click()
+    assert.ok(await fits())
+    const activeColor = (tab) => tab.evaluate((el) => getComputedStyle(el).backgroundColor)
+    await manual.hover()
+    await delay(180)
+    const hovered = await activeColor(manual)
+    await mgr.mouse.move(5, 5)
+    await delay(180)
+    assert.equal(await activeColor(manual), hovered)
+    assert.deepEqual(await modal.boundingBox(), bounds)
+    assert.equal(await modal.locator('canvas').count(), 0)
+    await write('qr-name', first.name)
+    const ip = modal.getByLabel('配对 IP 地址')
+    const port = modal.getByLabel('配对端口')
+    const pin = modal.getByLabel('六位配对码')
+    assert.equal(await ip.inputValue(), '192.168.0.1')
+    await ip.fill('192.168.0.3')
+    await port.fill('40801')
+    await pin.fill('012345')
+    const calls = async () => ((await read('commands')).match(/^mdns services$/gm) || []).length
+    const before = await calls()
+    await delay(1150)
+    assert.equal(await calls(), before)
+    assert.doesNotMatch(await read('commands'), /^pair /m)
+    await qr.click()
+    const next = await pairingQr(mgr)
+    assert.notEqual(first.name, next.name)
+    assert.notEqual(first.secret, next.secret)
+    assert.deepEqual(await modal.boundingBox(), bounds)
+    await qr.press('ArrowRight')
+    assert.equal(await manual.getAttribute('aria-selected'), 'true')
+    assert.equal(await ip.inputValue(), '192.168.0.3')
+    assert.equal(await port.inputValue(), '40801')
+    assert.equal(await pin.inputValue(), '')
+    await pin.fill('654321')
+    await modal.getByRole('button', { name: '开始配对' }).click()
+    await modal.getByRole('alert').waitFor()
+    assert.deepEqual(await modal.boundingBox(), bounds)
+    assert.equal(await pin.inputValue(), '')
+    await pin.fill('123456')
+    await modal.getByRole('button', { name: '开始配对' }).click()
+    await modal.waitFor({ state: 'hidden' })
+    await mgr.getByText(/配对成功，请使用/).waitFor()
+    await toolbar.getByRole('button', { name: '无线配对', exact: true }).click()
+    await pairingQr(mgr)
+    assert.equal(await qr.getAttribute('aria-selected'), 'true')
+  } finally {
+    await mgr.close()
+  }
+})
+
+test('QR pairing refreshes the code, pairs with stdin and refreshes the online device without switching', async () => {
+  const mgr = await openManager()
+  try {
+    await mgr.getByRole('button', { name: '无线配对', exact: true }).click()
+    const old = await pairingQr(mgr)
+    await mgr.getByRole('button', { name: '刷新二维码' }).click()
+    const fresh = await pairingQr(mgr)
+    assert.notEqual(old.name, fresh.name)
+    assert.notEqual(old.secret, fresh.secret)
+    await write('qr-name', old.name)
+    await delay(1150)
+    assert.doesNotMatch(await read('commands'), /^pair /m)
+    await write('qr-secret', fresh.secret)
+    await write('qr-name', fresh.name)
+    await mgr.getByText('192.168.0.3:5555', { exact: true }).waitFor()
+    await mgr.getByText(/已配对并连接/).waitFor()
+    const commands = await read('commands')
+    assert.match(commands, /pair 192\.168\.0\.3:40801\n/)
+    assert.match(commands, /connect 192\.168\.0\.3:5555\n/)
+    assert.ok(!commands.includes(fresh.secret))
+    assert.equal(await page.getByLabel('选择设备').inputValue(), 'review')
+  } finally {
+    await mgr.close()
+  }
+})
+test('QR pairing on the offline page stops discovery after closing and supports switching to a pairing code', async () => {
+  await page.getByLabel('选择设备').selectOption('192.168.0.2:5555')
+  const scan = page.getByRole('button', { name: '无线配对', exact: true })
+  await scan.click()
+  const old = await pairingQr(page)
+  await until(async () => (await read('commands')).includes('mdns services'))
+  await page.keyboard.press('Escape')
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  await write('qr-name', old.name)
+  await delay(1200)
+  assert.doesNotMatch(await read('commands'), /^pair /m)
+  await scan.click()
+  await pairingQr(page)
+  const modal = page.getByRole('dialog', { name: '无线配对' })
+  await modal.getByRole('tab', { name: '配对码配对' }).click()
+  await modal.getByLabel('配对 IP 地址').fill('192.168.0.3')
+  await modal.getByLabel('配对端口').fill('40801')
+  await modal.getByLabel('六位配对码').fill('123456')
+  await modal.getByRole('button', { name: '开始配对' }).click()
+  await modal.waitFor({ state: 'hidden' })
+  await page.getByRole('button', { name: '无线连接', exact: true }).click()
+  const connect = page.getByRole('dialog', { name: '无线连接' })
+  assert.equal(await connect.getByLabel('IP 地址和端口').inputValue(), '192.168.0.3:')
+  assert.equal(await connect.getByLabel(/配对码/).count(), 0)
+  await page.keyboard.press('Escape')
+})
+
+test('QR pairing recovers from unavailable mDNS and releases the session on manager close', async () => {
+  await write('no-mdns')
+  const mgr = await openManager()
+  try {
+    await mgr.getByRole('button', { name: '无线配对', exact: true }).click()
+    await mgr.getByRole('alert').filter({ hasText: 'mDNS' }).waitFor()
+    assert.equal(await mgr.getByRole('img', { name: '无线调试配对二维码' }).count(), 0)
+    await rm(file('no-mdns'))
+    await mgr.getByRole('button', { name: '刷新二维码' }).click()
+    const old = await pairingQr(mgr)
+    await mgr.close()
+    await write('qr-name', old.name)
+    await page.getByLabel('选择设备').selectOption('192.168.0.2:5555')
+    await page.getByRole('button', { name: '无线配对', exact: true }).click()
+    await pairingQr(page)
+    await delay(1100)
+    assert.doesNotMatch(await read('commands'), /^pair /m)
+    await page.keyboard.press('Escape')
+  } finally {
+    if (!mgr.isClosed()) await mgr.close()
+  }
+})
+
 test('device manager pairs with stdin, enables wireless on a mock USB device and remembers disconnected devices', async () => {
   await captureFixture()
   let mgr = await openManager()
   const address = '192.168.0.3:5555'
   const wifi = () => mgr.getByText(address, { exact: true })
   try {
-    await mgr.getByRole('button', { name: '配对', exact: true }).click()
-    const modal = mgr.getByRole('dialog')
+    await mgr.getByRole('button', { name: '无线配对', exact: true }).click()
+    const modal = mgr.getByRole('dialog', { name: '无线配对' })
+    await modal.getByRole('tab', { name: '配对码配对' }).click()
     await modal.getByLabel('配对 IP 地址').fill('192.168.0.3')
     await modal.getByLabel('配对端口').fill('40801')
-    const pair = modal.getByRole('button', { name: '配对', exact: true })
+    const pair = modal.getByRole('button', { name: '开始配对', exact: true })
     assert.ok(await pair.isDisabled())
-    await modal.getByLabel('配对码').fill('123456')
+    await modal.getByLabel('六位配对码').fill('123456')
     await pair.click()
     await modal.waitFor({ state: 'hidden' })
     assert.match(await read('commands'), /pair 192.168.0.3:40801\n/)
@@ -2595,9 +2843,83 @@ test('download can create a new file and replace an unchanged confirmed file', a
   await run('review', 'pull', '/sdcard/A.txt')
   assert.equal(await read('output'), 'downloaded')
 })
+test('performance lab selects apps, follows foreground, records across tabs, reopens and exports', async () => {
+  await processFixture()
+  await tab('性能')
+  await button('选择监控对象').click()
+  await dialog().getByPlaceholder('搜索应用名称或包名').fill('dev.a')
+  await dialog().getByRole('button', { name: /First/ }).click()
+  await panel.getByLabel('dev.a · 应用合计（2 个进程） · CPU 16%').waitFor()
+  await panel.getByText('100 MiB', { exact: true }).first().waitFor()
+  await button('指标设置').click()
+  await dialog().getByLabel('网络流量').uncheck()
+  await dialog().getByRole('button', { name: '确定' }).click()
+  await until(async () => (await panel.getByText('下载速度', { exact: true }).count()) === 0)
+  await panel.getByLabel('采样间隔').selectOption('2')
+  await button('选择监控对象').click()
+  await dialog().getByRole('button', { name: '跟随前台' }).click()
+  await panel
+    .getByText(/dev\.a · 应用合计/)
+    .first()
+    .waitFor()
+  await panel.getByLabel('采样间隔').selectOption('1')
+  await button('开始录制').click()
+  await button('停止录制').waitFor()
+  await tab('文件')
+  await page.getByRole('tab', { name: '性能', exact: true }).locator('[title="性能录制中"]').waitFor()
+  const count = async () => ((await read('commands')).match(/gfxinfo dev\.a framestats/g) || []).length
+  const before = await count()
+  await until(async () => (await count()) >= before + 2)
+  await tab('性能')
+  await button('停止录制').click()
+  await dialog()
+    .getByText(/性能报告/)
+    .first()
+    .waitFor()
+  await dialog().getByText(/时长 \d{2}:\d{2}:\d{2}/).waitFor()
+  await app.evaluate(({ dialog }, dir) => {
+    globalThis.originalPerfSave = dialog.showSaveDialog
+    dialog.showSaveDialog = async (_, opts) => ({
+      canceled: false,
+      filePath: dir + '/perf.' + opts.defaultPath.split('.').pop()
+    })
+  }, dir)
+  try {
+    for (const fmt of ['JSON', 'CSV', 'HTML']) {
+      await dialog()
+        .getByRole('button', { name: '导出 ' + fmt })
+        .click()
+      await until(async () => (await readdir(dir)).includes('perf.' + fmt.toLowerCase()))
+    }
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showSaveDialog = globalThis.originalPerfSave
+      delete globalThis.originalPerfSave
+    })
+  }
+  const data = JSON.parse(await read('perf.json'))
+  assert.ok(data.points.length >= 2)
+  assert.equal(data.points[0].pkg, 'dev.a')
+  assert.equal(data.points[0].values.pss, 100)
+  assert.ok(!data.meta.options.groups.includes('network'))
+  assert.match(await read('perf.html'), /dev\.a/)
+  assert.match(await read('perf.csv'), /dev\.a/)
+  await page.keyboard.press('Escape')
+  await page.reload()
+  await nav('设备管理')
+  await page.getByLabel('选择设备').selectOption('review')
+  await tab('性能')
+  await button('历史记录').click()
+  await dialog().getByRole('button', { name: '查看报告' }).first().click()
+  await dialog()
+    .getByText(/性能报告/)
+    .first()
+    .waitFor()
+})
+
 test('performance shows AYA charts, keeps idle FPS distinct and stops polling while paused or hidden', async () => {
-  // Overview also reads uptime. Only the performance sampler reads both CPU snapshots.
-  const samples = async () => ((await read('commands')).match(/echo __CPU_END__/g) || []).length
+  // Overview also reads uptime. Only the performance sampler reads per-core frequencies.
+  const samples = async () => ((await read('commands')).match(/scaling_cur_freq/g) || []).length
   await tab('性能')
   const monitor = panel.locator('.performance-metric')
   const values = panel.locator('.luna-performance-monitor-value')
@@ -2612,7 +2934,7 @@ test('performance shows AYA charts, keeps idle FPS distinct and stops polling wh
     '内存 75%',
     'FPS First'
   ])
-  assert.match(await panel.locator('.device-toolbar').innerText(), /已开机 1:01:01:01/)
+  assert.match(await panel.locator('.perf-info').innerText(), /已开机 1:01:01:01/)
   assert.match(await panel.locator('.battery-info').innerText(), /4.12V 34.3°C\s*83%/)
   assert.equal((await read('commands')).match(/query 0 dev.a/g)?.length, 1)
   const chart = monitor.first().locator('canvas')
@@ -2892,7 +3214,7 @@ test('ADB header keeps device management and the offline page keeps wireless set
   assert.equal(await head.getByTitle(/刷新设备|无线连接或配对/).count(), 0)
   await page.getByLabel('选择设备').selectOption('192.168.0.2:5555')
   await page.getByRole('button', { name: '无线连接', exact: true }).click()
-  await page.getByRole('dialog', { name: '无线调试' }).waitFor()
+  await page.getByRole('dialog', { name: '无线连接' }).waitFor()
   await page.keyboard.press('Escape')
 })
 test('listed offline wireless devices can disconnect but unknown and USB targets cannot', async () => {
@@ -2970,6 +3292,64 @@ test('logs received before the initial PID lookup get the first package snapshot
   await release()
   await logs.first().waitFor()
   assert.match(await logs.first().innerText(), /preserved/)
+})
+
+test('file quick access loads only the chosen folder and keeps navigation history', async () => {
+  await tab('文件')
+  await text('A.txt').waitFor()
+  const address = panel.getByLabel('设备路径')
+  const filter = panel.getByPlaceholder('过滤')
+  await filter.fill('A.txt')
+  await text('A.txt').click()
+  await write('commands')
+  await button('快速访问').click()
+  await moreItem('下载').waitFor()
+  assert.doesNotMatch(await read('commands'), /find \. -mindepth/)
+  await page.keyboard.press('Escape')
+  await page.getByRole('menu').waitFor({ state: 'hidden' })
+  for (const [label, path] of [
+    ['下载', '/sdcard/Download'],
+    ['相册', '/sdcard/DCIM/Camera'],
+    ['截图', '/sdcard/Pictures/Screenshots'],
+    ['图片', '/sdcard/Pictures'],
+    ['视频', '/sdcard/Movies'],
+    ['音乐', '/sdcard/Music'],
+    ['文档', '/sdcard/Documents'],
+    ['内部存储', '/sdcard'],
+    ['Android/data', '/sdcard/Android/data']
+  ]) {
+    await button('快速访问').click()
+    await moreItem(label).click()
+    await until(async () => (await address.inputValue()) === path)
+    assert.equal(await filter.inputValue(), '')
+  }
+  assert.doesNotMatch(await read('commands'), /cd '\/sdcard\/DCIM\/Screenshots'/)
+  await panel.getByTitle('后退').click()
+  await until(async () => (await address.inputValue()) === '/sdcard')
+  await panel.getByTitle('前进').click()
+  await until(async () => (await address.inputValue()) === '/sdcard/Android/data')
+})
+
+test('file quick access tries alternate media folders and preserves the view on access errors', async () => {
+  await tab('文件')
+  await text('A.txt').waitFor()
+  const address = panel.getByLabel('设备路径')
+  async function open(label, blocked) {
+    await write('unavailable-folder', blocked)
+    await button('快速访问').click()
+    await moreItem(label).click()
+  }
+  await open('相册', '/sdcard/DCIM/Camera')
+  await until(async () => (await address.inputValue()) === '/sdcard/DCIM')
+  await open('截图', '/sdcard/Pictures/Screenshots')
+  await until(async () => (await address.inputValue()) === '/sdcard/DCIM/Screenshots')
+  await panel.getByPlaceholder('过滤').fill('A.txt')
+  await open('Android/data', '/sdcard/Android/data')
+  await panel.getByRole('status').filter({ hasText: '目录不存在或无权访问' }).waitFor()
+  assert.equal(await address.inputValue(), '/sdcard/DCIM/Screenshots')
+  assert.equal(await panel.getByPlaceholder('过滤').inputValue(), 'A.txt')
+  await panel.getByTitle('后退').click()
+  await until(async () => (await address.inputValue()) === '/sdcard/DCIM')
 })
 
 test('file browser opens at root, navigates breadcrumbs, filters and preserves view preferences', async () => {
@@ -3538,6 +3918,138 @@ test('applications show 50 at a time and restrict operations until the Android u
     .waitFor()
   assert.equal((await read('known-keys')).trim(), '')
 })
+async function appTool(name) {
+  await tab('应用')
+  await text('First').click({ button: 'right' })
+  await moreItem(name).click()
+}
+
+test('app tools scope settings, logs, performance and both folders to the chosen app', async () => {
+  await processFixture()
+  await appTool('打开应用设置')
+  await until(async () =>
+    (await read('mutations')).includes('android.settings.APPLICATION_DETAILS_SETTINGS -d package:dev.a')
+  )
+  await appTool('查看应用日志')
+  await until(async () => (await panel.getByPlaceholder('包名', { exact: true }).inputValue()) === 'dev.a')
+  assert.equal(await panel.getByPlaceholder('PID').inputValue(), '')
+  await appTool('查看应用性能')
+  await panel.getByLabel('dev.a · 应用合计（2 个进程） · CPU 16%').waitFor()
+  for (const [label, path] of [
+    ['应用数据', '/data/data/dev.a'],
+    ['外部存储', '/sdcard/Android/data/dev.a']
+  ]) {
+    await appTool('打开应用目录')
+    await dialog()
+      .getByRole('button', { name: new RegExp(label) })
+      .click()
+    await until(async () => (await panel.getByLabel('设备路径').inputValue()) === path)
+  }
+})
+
+test('app tools log filter excludes lookalikes and the same app on another Android profile', async () => {
+  await write(
+    'ps',
+    '42 10001 u0_a1 2048 00:00:12 dev.a:service\n43 1010001 u10_a1 2048 00:00:12 dev.a\n44 10002 u0_a2 1024 00:00:20 dev.abc\n'
+  )
+  await write(
+    'initial-log',
+    Buffer.concat([
+      logPacket('wanted', { pid: 42 }),
+      logPacket('other user', { pid: 43 }),
+      logPacket('other app', { pid: 44 })
+    ])
+  )
+  await appTool('查看应用日志')
+  const messages = panel.locator('.luna-virtual-list-items .luna-logcat-message')
+  await messages.first().waitFor()
+  assert.deepEqual(await messages.allTextContents(), ['wanted'])
+  await panel.getByPlaceholder('包名', { exact: true }).clear()
+  await until(async () => (await messages.count()) === 3)
+})
+
+test('app tools report an unresolved link even when am returns exit code zero', async () => {
+  await tab('应用')
+  await text('First').waitFor()
+  await assert.rejects(
+    run('review', 'deepLink', JSON.stringify(['dev.a', 'demo://unresolved']), '0'),
+    /unable to resolve/
+  )
+})
+
+test('app tools read back permission changes and reject unlisted or fixed permissions', async () => {
+  await tab('应用')
+  await text('First').click()
+  await button('应用工具').click()
+  await moreItem('应用权限管理').click()
+  await dialog().getByText('android.permission.CAMERA').waitFor()
+  await dialog().getByRole('button', { name: '授权', exact: true }).click()
+  await dialog().getByRole('button', { name: '撤销', exact: true }).click()
+  await dialog().getByRole('button', { name: '授权', exact: true }).waitFor()
+  for (const name of ['android.permission.INTERNET', 'android.permission.READ_CONTACTS']) {
+    await assert.rejects(run('review', 'grantPermission', JSON.stringify(['dev.a', name]), '0'))
+  }
+  assert.deepEqual((await read('mutations')).trim().split('\n'), [
+    'pm grant --user 0 dev.a android.permission.CAMERA',
+    'pm revoke --user 0 dev.a android.permission.CAMERA'
+  ])
+  await write('ignore-change')
+  await dialog().getByRole('button', { name: '授权', exact: true }).click()
+  await dialog()
+    .getByText(/未生效/)
+    .waitFor()
+  await write('user', '10')
+  await assert.rejects(
+    run('review', 'grantPermission', JSON.stringify(['dev.a', 'android.permission.CAMERA']), '0'),
+    /用户已切换/
+  )
+})
+
+test('app tools require a callable activity and restrict deep links to the selected package', async () => {
+  await appTool('Activity 管理')
+  await dialog().getByText('dev.a.Main').waitFor()
+  assert.equal(await dialog().getByText('dev.a.Private').count(), 0)
+  await dialog().getByRole('button', { name: '启动', exact: true }).click()
+  await until(async () => (await read('mutations')).includes("-n 'dev.a/dev.a.Main'"))
+  await page.keyboard.press('Escape')
+  for (const name of ['dev.a.Private', 'dev.a.Disabled', 'dev.a.Protected', 'dev.b.Main']) {
+    await assert.rejects(run('review', 'startActivity', JSON.stringify(['dev.a', name]), '0'))
+  }
+  await appTool('Deep Link 调试')
+  await dialog().getByRole('textbox').fill('no scheme')
+  await dialog().getByRole('button', { name: '打开链接' }).click()
+  await dialog()
+    .getByText(/有效的 URI/)
+    .waitFor()
+  await dialog().getByRole('textbox').fill("demo://test?x=1&y=a'b")
+  await dialog().getByRole('button', { name: '打开链接' }).click()
+  await until(async () => (await read('mutations')).includes('android.intent.action.VIEW'))
+  const calls = (await read('mutations')).trim().split('\n')
+  assert.equal(calls.length, 2)
+  assert.ok(calls[1].includes("-d 'demo://test?x=1&y=a'\\''b' -p dev.a"))
+})
+
+test('app tools install options apply to dropped APKS as a single install and clean temporary copies', async () => {
+  const { ZipFile } = await import('yazl')
+  const { buffer } = await import('node:stream/consumers')
+  const zip = new ZipFile()
+  zip.addBuffer(Buffer.from('base'), 'base.apk')
+  zip.addBuffer(Buffer.from('split'), 'split_config.zh.apk')
+  zip.end()
+  await write('set.apks', await buffer(zip.outputStream))
+  await tab('应用')
+  await text('First').waitFor()
+  await button('安装选项').click()
+  await dialog().getByLabel('覆盖安装', { exact: true }).uncheck()
+  await dialog().getByLabel('允许测试包', { exact: true }).check()
+  await dialog().getByRole('button', { name: '确定' }).click()
+  await dropFiles(['set.apks'])
+  await panel.getByText(/安装成功/).waitFor()
+  const line = (await read('commands')).split('\n').find((x) => x.startsWith('install-multiple '))
+  assert.match(line, /^install-multiple -R -t --user 0 .*\.apk .*\.apk$/)
+  for (const path of line.split(' ').slice(-2)) await assert.rejects(readFile(path), { code: 'ENOENT' })
+})
+
 test('application context menus match the toolbar for enabled, disabled and frozen apps', async () => {
   await freezePair()
   await tab('应用')
@@ -3549,11 +4061,21 @@ test('application context menus match the toolbar for enabled, disabled and froz
     for (const label of ['Last', 'Off', 'Ice']) {
       await text(label).click({ button: 'right' })
       await page.getByRole('menu').waitFor()
-      assert.deepEqual(
-        await page.getByRole('menuitem').evaluateAll(actions),
-        await toolbar.locator('button').evaluateAll(actions),
-        view + ' ' + label
-      )
+      const context = await page.getByRole('menuitem').evaluateAll(actions)
+      await page.keyboard.press('Escape')
+      await button('应用工具').click()
+      const tools = await page.getByRole('menuitem').evaluateAll(actions)
+      assert.deepEqual(tools, [
+        ['应用权限管理', false],
+        ['打开应用设置', false],
+        ['打开应用目录', false],
+        ['查看应用日志', false],
+        ['查看应用性能', false],
+        ['Activity 管理', false],
+        ['Deep Link 调试', label !== 'Last']
+      ])
+      const primary = await toolbar.locator('button').evaluateAll(actions)
+      assert.deepEqual(context, [...primary.slice(0, -1), ...tools, primary.at(-1)], view + ' ' + label)
       await page.keyboard.press('Escape')
     }
   }

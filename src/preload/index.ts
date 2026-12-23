@@ -44,7 +44,9 @@ const desktop: Desktop = {
     listen(fn) {
       const listener = (_event: Electron.IpcRendererEvent, rows: Parameters<typeof fn>[0]) => fn(rows)
       ipcRenderer.on('compress:rows', listener)
-      return () => { ipcRenderer.removeListener('compress:rows', listener) }
+      return () => {
+        ipcRenderer.removeListener('compress:rows', listener)
+      }
     }
   },
   http: {
@@ -114,6 +116,20 @@ const desktop: Desktop = {
         ipcRenderer.removeListener('adb:manager', listener)
       }
     },
+    onPerf(receive) {
+      const listener = (_: Electron.IpcRendererEvent, ...args: Parameters<typeof receive>) => receive(...args)
+      ipcRenderer.on('adb:perf', listener)
+      return () => {
+        ipcRenderer.removeListener('adb:perf', listener)
+      }
+    },
+    onQrPair(receive) {
+      const listener = (_: Electron.IpcRendererEvent, ...args: Parameters<typeof receive>) => receive(...args)
+      ipcRenderer.on('adb:qr-pair', listener)
+      return () => {
+        ipcRenderer.removeListener('adb:qr-pair', listener)
+      }
+    },
     onDevices(receive) {
       const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)
       ipcRenderer.on('adb:device-list', listener)
@@ -123,12 +139,13 @@ const desktop: Desktop = {
     },
     runFiles: (...args) => ipcRenderer.invoke('adb:files', ...args),
     runPackages: (...args) => ipcRenderer.invoke('adb:packages', ...args),
-    installDrop: (serial, user, files) =>
+    installDrop: (serial, user, files, options) =>
       ipcRenderer.invoke(
         'adb:install-drop',
         serial,
         user,
-        files.map((file) => webUtils.getPathForFile(file))
+        files.map((file) => webUtils.getPathForFile(file)),
+        JSON.stringify(options)
       ),
     onPackageUpdate(receive) {
       const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)

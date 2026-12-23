@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import type { Package, QuickResult } from '../../shared/adb'
+import { parseTools } from './appTools'
 import type { client } from './client'
 import { freezeHeader, frozenPackages, packageId, packageReader, packageStorage } from './protocol'
 
@@ -198,6 +199,33 @@ export function packageService(adb: Adb, dex: string) {
     }
   }
 
+  async function tools(user: string, pkg: string) {
+    if (closed || !/^\d+$/.test(user) || !packageId.test(pkg)) throw Error('无效的应用请求')
+    try {
+      const { proc, lines } = await connect()
+      const timer = setTimeout(() => proc.kill(), 30000)
+      try {
+        proc.stdin.write(user + ' @tools\n' + pkg + '\n\n')
+        let result
+        while (true) {
+          const { done, value } = await lines.next()
+          if (done || value.startsWith('ERROR ')) throw Error()
+          if (value.startsWith('TOOLS ')) result = parseTools(value.slice(6), pkg)
+          if (value.startsWith('END ')) {
+            if (!result || value !== 'END ' + user) throw Error()
+            return result
+          }
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+    } catch {
+      session?.proc.stdin.end()
+      session = undefined
+      throw Error('无法读取应用权限和 Activity，请检查设备连接、应用状态或系统限制')
+    }
+  }
+
   function enqueue<T>(task: () => Promise<T>) {
     const result = queue.then(task)
     queue = result.then(
@@ -208,6 +236,7 @@ export function packageService(adb: Adb, dex: string) {
   }
   return {
     read: (...args: Parameters<typeof query>) => enqueue(() => query(...args)),
+    tools: (user: string, pkg: string) => enqueue(() => tools(user, pkg)),
     features: (...args: Parameters<typeof quick>) => enqueue(() => quick(...args)),
     close
   }

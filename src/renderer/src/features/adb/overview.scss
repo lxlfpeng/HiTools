@@ -157,3 +157,60 @@
     }
   }
 }
+
+.adb .overview-quick {
+  padding: 14px 21px 0;
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 33px;
+    font-weight: 600;
+    font-size: 14px;
+    svg {
+      color: var(--accent-link);
+    }
+  }
+  .quick-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1px;
+    border: 1px solid var(--grid);
+    background: var(--grid);
+    border-radius: 7px;
+    overflow: hidden;
+  }
+  .quick-item {
+    background: var(--subtle);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 43px;
+    padding: 5px 14px;
+    white-space: nowrap;
+    svg {
+      color: var(--hint);
+    }
+    span:first-of-type {
+      margin-right: auto;
+    }
+    select {
+      width: 96px;
+      text-overflow: ellipsis;
+    }
+  }
+  .quick-missing {
+    font-size: 12px;
+    color: var(--hint);
+  }
+  @container (max-width:755px) {
+    .quick-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @container (max-width:512px) {
+    .quick-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}

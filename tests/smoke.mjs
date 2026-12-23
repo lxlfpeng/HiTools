@@ -29,6 +29,12 @@ async function toggleSidebar(page, expand) {
   assert.deepEqual(regions, { button: 'no-drag', overlappingDrag: false }, '侧栏按钮被窗口拖动区域覆盖')
   await toggle.click()
   assert.equal(await page.getByRole('button', { name: 'JSON 工具', exact: true }).isVisible(), expand)
+  if (process.platform === 'darwin' && !expand) {
+    const bar = await page.locator('.workspace > .bar').boundingBox()
+    const sidebar = await page.locator('.shell > aside').boundingBox()
+    assert.equal(sidebar.y, bar.y + bar.height, '收起后的侧栏分隔线应从窗口按钮下方开始')
+    assert.equal(bar.x, sidebar.x, '标题栏应覆盖 macOS 窗口按钮区域')
+  }
 }
 
 async function start() {
@@ -49,6 +55,13 @@ async function start() {
 }
 try {
   const page = await start()
+  const windowSize = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getSize())
+  const windowPosition = () =>
+    app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getPosition())
+  const area = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().workAreaSize)
+  assert.deepEqual(await windowSize(), [Math.min(1508, area.width), Math.min(916, area.height)])
+  // Keep the JSON pane measurements below at their original reference size.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1190, 800))
   const button = (name) => page.getByRole('button', { name, exact: true })
   const entry = (name) => page.locator('.card').filter({ hasText: name })
   const shot = async (name) => {
@@ -322,6 +335,7 @@ try {
   const saved = await readFile(join(profile, 'preferences.json'), 'utf8')
   assert.ok(!saved.includes('HiTools'))
   const again = await start()
+  assert.deepEqual(await windowSize(), [900, 620], '重新启动后应恢复上次调整的主窗口大小')
   assert.equal(await again.locator('.shell').getAttribute('data-theme'), 'dark')
   assert.ok(!('favorites' in JSON.parse(saved)))
   assert.equal(await again.locator('.cards.list').count(), 1)
@@ -362,8 +376,16 @@ try {
   await again.keyboard.insertText('{"test":42}')
   await again.getByTitle('新建 JSON 标签 (Ctrl+N)').click()
   await again.getByRole('tab').first().click()
+  const moved = await app.evaluate(({ BrowserWindow, screen }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    const { x, y } = screen.getPrimaryDisplay().workArea
+    win.setPosition(x + 36, y + 48)
+    return win.getPosition()
+  })
   await app.close()
   const restored = await start()
+  assert.deepEqual(await windowSize(), [900, 620], '仅移动窗口时应保留已保存的大小')
+  assert.deepEqual(await windowPosition(), moved, '仅移动窗口后重新启动应恢复上次的位置')
   await restored.getByRole('navigation').getByRole('button', { name: 'JSON 格式化', exact: true }).click()
   await restored.getByRole('treeitem', { name: 'test : 42' }).waitFor()
   assert.equal(await restored.getByRole('tab').count(), 2)
@@ -371,6 +393,35 @@ try {
   await restored.getByRole('switch', { name: '启动时恢复上次会话' }).click()
   await assert.rejects(readFile(join(profile, 'session.json')), { code: 'ENOENT' })
   assert.equal(await restored.evaluate(() => localStorage.getItem('hitools.json.tabs')), null)
+  const isMaximized = () =>
+    app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())
+  const changeWindowState = (action) =>
+    app.evaluate(({ BrowserWindow }, action) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('窗口状态未改变: ' + action)), 4000)
+        win.once(action, () => {
+          clearTimeout(timer)
+          resolve()
+        })
+        win[action]()
+      })
+    }, action)
+  await changeWindowState('maximize')
+  assert.equal(await isMaximized(), true)
+  await app.close()
+  await start()
+  assert.equal(await isMaximized(), true, '仅最大化窗口后重新启动应保持最大化')
+  await changeWindowState('minimize')
+  await app.close()
+  await start()
+  assert.equal(await isMaximized(), true, '最小化后退出应恢复之前的最大化状态')
+  await changeWindowState('unmaximize')
+  assert.deepEqual(await windowSize(), [900, 620], '取消最大化后应恢复原大小')
+  assert.deepEqual(await windowPosition(), moved, '取消最大化后应恢复原位置')
+  await app.close()
+  await start()
+  assert.equal(await isMaximized(), false, '取消最大化后重新启动应保持普通窗口')
   assert.deepEqual(errors, [])
   console.log('Electron smoke tests passed')
 } finally {

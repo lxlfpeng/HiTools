@@ -30,8 +30,24 @@ if [ "$1" = kill-server ] || [ "$1" = start-server ]; then
   echo "$1" >> commands
   exit 0
 fi
+if [ "$1" = mdns ] && [ "$2" = services ]; then
+  echo "$*" >> commands
+  if [ -f no-mdns ]; then echo "unknown command mdns" >&2; exit 1; fi
+  echo "List of discovered mdns services"
+  if [ -f qr-name ]; then
+    echo "$(cat qr-name) _adb-tls-pairing._tcp. 192.168.0.3:40801"
+    echo 'adb-review-test _adb-tls-connect._tcp. 192.168.0.3:5555'
+  fi
+  exit 0
+fi
 if [ "$1" = pair ]; then
   read -r pass
+  if [ -f qr-secret ]; then
+    [ "$pass" = "$(cat qr-secret)" ] && [ "$#" = 2 ] || exit 1
+    echo "$*" >> commands
+    echo "Successfully paired to $2 [guid=adb-review-test]"
+    exit 0
+  fi
   [ "$pass" = 123456 ] && [ "$#" = 2 ] || exit 1
   echo "$*" >> commands
   echo "Successfully paired to $2"
@@ -70,6 +86,19 @@ delay_if_requested() {
     touch released
   fi
 }
+quick_value() {
+  if [ -f quick-state ] && grep -q "^$1=" quick-state; then
+    grep "^$1=" quick-state | tail -1 | cut -d= -f2
+  else
+    case "$1" in
+      show_touches) echo 0 ;;
+      pointer_location|accelerometer_rotation) echo 1 ;;
+      debug.layout) echo false ;;
+      night) echo auto ;;
+      screen_off_timeout) echo 45000 ;;
+    esac
+  fi
+}
 case "$1" in
   root)
     if [ -e no-root ]; then echo 'adbd cannot run as root in production builds'; exit 0; fi
@@ -88,7 +117,7 @@ case "$1" in
     esac ;;
   tcpip) echo 'restarting in TCP mode port: 5555' ;;
   exec-out) cat screen.png ;;
-  install)
+  install|install-multiple)
     if [ -e switch-install ]; then echo 10 > user; fi
     if [ -e reassign ]; then touch reused; fi
     echo Success ;;
@@ -253,6 +282,15 @@ case "$1" in
         echo 'Temperature{mValue=44.5, mType=0, mName=CPU0, mStatus=0}'
         echo "__USER__$(cat user)"
         echo "ResumedActivity: ActivityRecord{ab u$(cat user) dev.a/.Main}" ;;
+      'echo __GFX__;'*|'echo __NET__;'*|'echo __MEM'*)
+        case "$3" in *'gfxinfo dev.a framestats'*)
+          printf '__GFX__\nStats since: 10ns\nTotal frames rendered: 20\nFlags,IntendedVsync,FrameInterval,FrameCompleted,\n0,1000000,16666666,24000000,\n' ;; esac
+        case "$3" in *'echo __NET__;'*) printf '__NET__\nmAppUidStatsMap:\n uid rxBytes rxPackets txBytes txPackets\n 10001 1024 10 2048 20\n' ;; esac
+        for pid in 42 43; do
+          case "$3" in *"echo __MEM${pid}__;"*) printf '__MEM%s__\nJava Heap: 15360 30000\nNative Heap: 12000\nGraphics: 0\nTOTAL PSS: 51200 TOTAL RSS: 52000\n' "$pid" ;; esac
+        done
+        echo __PROFILE__
+        cat user ;;
       'dumpsys SurfaceFlinger '*) echo 'flips=1000' ;;
       *'dumpsys package '*'ofs='*) if [ -f frozen ]; then cat frozen; else echo STANDARD; fi ;;
       'dumpsys diskstats')
@@ -266,6 +304,13 @@ case "$1" in
           : > known-keys
           while IFS= read -r key && [ -n "$key" ]; do echo "$key" >> known-keys; done
           if [ -e service-error ]; then exit 1; fi
+          if [ "$filter" = '@tools' ]; then
+            granted=false
+            if [ -e camera-granted ]; then granted=true; fi
+            printf 'TOOLS {"id":"dev.a","permissions":[{"name":"android.permission.CAMERA","label":"相机","granted":%s,"fixed":false},{"name":"android.permission.READ_CONTACTS","label":"读取通讯录","granted":false,"fixed":true}],"activities":[{"name":"dev.a.Main","exported":true,"enabled":true,"allowed":true},{"name":"dev.a.Private","exported":false,"enabled":true,"allowed":true},{"name":"dev.a.Disabled","exported":true,"enabled":false,"allowed":true},{"name":"dev.a.Protected","exported":true,"enabled":true,"allowed":false,"permission":"dev.a.ADMIN"}]}\n' "$granted"
+            echo "END $owner"
+            continue
+          fi
           if [ "$filter" = '@features' ]; then
             if [ ! -f fast-rows ]; then echo "ERROR $owner"; continue; fi
             if [ -f hold-features ]; then
@@ -299,6 +344,19 @@ case "$1" in
           echo "END $owner"
         done ;;
       'cmd package resolve-activity '*) if [ -e no-launcher ]; then echo 'No activity found'; else echo "${3##* }/.Main"; fi ;;
+      'pm grant '*|'pm revoke '*)
+        echo "$3" >> mutations
+        if [ ! -e ignore-change ]; then
+          case "$3" in
+            'pm grant '*) touch camera-granted ;;
+            *) rm -f camera-granted ;;
+          esac
+        fi ;;
+      'am start '*demo://unresolved*)
+        case "$3" in
+          *'2>&1') echo 'Error: Activity not started, unable to resolve Intent' ;;
+          *) echo 'Error: Activity not started, unable to resolve Intent' >&2 ;;
+        esac ;;
       'am start '*) echo "$3" >> mutations
         if [ -e freeze-list ] && [ ! -e ignore-change ]; then
           case "$3" in *dev.a/.Main*) echo true > dev.a.state; echo '[]' > freeze-list ;; esac
@@ -321,6 +379,26 @@ case "$1" in
         fi
         echo Success ;;
       'dumpsys package '*) delay_if_requested; echo "details for $3" ;;
+      'settings --user '*" put system "*|'cmd uimode night '*|'setprop debug.layout '*)
+        echo "$3" >> mutations
+        if [ -e deny-setting ]; then echo 'SecurityException: permission denied' >&2; exit 1; fi
+        case "$3" in
+          'settings --user '*)
+            key=$(echo "$3" | cut -d' ' -f6)
+            val=$(echo "$3" | cut -d' ' -f7)
+            [ "$3" = "settings --user $(cat user) put system $key $val && settings --user $(cat user) get system $key" ] || exit 3 ;;
+          'cmd uimode night '*)
+            key=night
+            val=$(echo "$3" | cut -d' ' -f4)
+            [ "$3" = "cmd uimode night $val >/dev/null && cmd uimode night" ] || exit 3 ;;
+          'setprop debug.layout '*)
+            key=debug.layout
+            val=$(echo "$3" | cut -d' ' -f3)
+            case "$3" in *"service call activity 1599295570"*"getprop debug.layout"*) ;; *) exit 3 ;; esac ;;
+        esac
+        if [ ! -e ignore-change ]; then echo "$key=$val" >> quick-state; fi
+        if [ "$key" = night ]; then printf 'Night mode: '; fi
+        quick_value "$key" ;;
       'settings put system font_scale '*) echo "$3" >> mutations ;;
       'pm path '*)
         if [ -f installed-other ] && [ "${3##* }" = dev.b ]; then echo 'package:/data/app/dev.b/base.apk'
@@ -349,6 +427,11 @@ case "$1" in
           *) printf 'package:dev.a\npackage:dev.b\n' ;;
         esac ;;
       *'find . -mindepth'*)
+        if [ -f unavailable-folder ]; then
+          case "$3" in
+            *"cd '$(cat unavailable-folder)'"*) echo '目录不存在或无权访问'; exit 1 ;;
+          esac
+        fi
         if [ -e listing ]; then cat listing; else printf '81b4|10|20|./A.txt\n81b4|10|20|./B.txt\n'; fi ;;
       'head -c '*) delay_if_requested; if [ -e new-inode ]; then echo "new-secret"; elif [ -f preview-text ]; then cat preview-text; else echo "preview of $3"; fi ;;
       *"$PWD/device/"*)
@@ -374,6 +457,7 @@ case "$1" in
         if [ -e rooted ]; then aid=0; else aid=2000; fi
         cat <<EOF
 [ro.product.model]: [Review Phone]
+[debug.layout]: [$(quick_value debug.layout)]
 [ro.build.fingerprint]: [review/phone/test:15/release/123456789:user/release-keys]
 __HITOOLS_size__
 Physical size: 1080x2160
@@ -381,6 +465,14 @@ __HITOOLS_density__
 Physical density: 440
 __HITOOLS_system__
 font_scale=1.0
+show_touches=$(quick_value show_touches)
+pointer_location=$(quick_value pointer_location)
+accelerometer_rotation=$(quick_value accelerometer_rotation)
+screen_off_timeout=$(quick_value screen_off_timeout)
+__HITOOLS_night__
+Night mode: $(quick_value night)
+__HITOOLS_user__
+$(cat user)
 __HITOOLS_kernel__
 5.1
 __HITOOLS_cores__

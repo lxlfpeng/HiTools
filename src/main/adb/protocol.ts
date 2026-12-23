@@ -323,20 +323,29 @@ export function processes(output: string, packages: string, user: string, top = 
 }
 
 const cpuCounters = 'grep "^cpu" /proc/stat 2>/dev/null'
-export const metricsCommand =
-  [
-    'cat /proc/uptime',
-    'cat /proc/meminfo',
-    cpuCounters,
-    'grep -H . /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq 2>/dev/null',
-    'sleep 0.05',
-    'echo __CPU_END__',
-    cpuCounters,
-    'dumpsys battery',
-    'echo __USER__$(am get-current-user 2>/dev/null)',
-    'dumpsys thermalservice 2>/dev/null | grep "Temperature{"',
-    'dumpsys activity activities 2>/dev/null | grep "ResumedActivity" || dumpsys activity processes 2>/dev/null | grep -m1 "top-activity"'
-  ].join('; ') + '; true'
+export function metricsFor(cpu = true, memory = true, battery = true, frames = true, warmup = true) {
+  return (
+    [
+      'cat /proc/uptime',
+      memory && 'cat /proc/meminfo',
+      ...(cpu
+        ? [
+            cpuCounters,
+            'grep -H . /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq 2>/dev/null',
+            ...(warmup ? ['sleep 0.05', 'echo __CPU_END__', cpuCounters] : [])
+          ]
+        : []),
+      battery && 'dumpsys battery',
+      'echo __USER__$(am get-current-user 2>/dev/null)',
+      battery && 'dumpsys thermalservice 2>/dev/null | grep "Temperature{"',
+      frames &&
+        'dumpsys activity activities 2>/dev/null | grep "ResumedActivity" || dumpsys activity processes 2>/dev/null | grep -m1 "top-activity"'
+    ]
+      .filter(Boolean)
+      .join('; ') + '; true'
+  )
+}
+export const metricsCommand = metricsFor()
 
 function counters(data: string) {
   const rows = new Map<string, { total: number; idle: number }>()
@@ -350,9 +359,21 @@ function counters(data: string) {
 }
 
 export function metrics(data: string): Sample {
-  const field = (name: string) => Number(data.match(new RegExp('^\\s*' + name + ':\\s*(-?\\d+)', 'm'))?.[1])
+  const field = (name: string) =>
+    Number(data.match(new RegExp('^\\s*' + name + ':\\s*(-?\\d+(?:\\.\\d+)?)', 'm'))?.[1])
   const total = field('MemTotal')
   const free = field('MemAvailable')
+  const available = Number.isFinite(free) ? free : field('MemFree')
+  const level = field('level')
+  const scale = field('scale')
+  const capacity = Number.isFinite(scale) ? scale : 100
+  const rawVoltage = field('voltage')
+  const voltage = rawVoltage / (rawVoltage >= 100000 ? 1e6 : rawVoltage >= 100 ? 1000 : 1)
+  const rawTemp = field('temperature')
+  const decimalTemp = /^\s*temperature:\s*-?\d+\.\d+/m.test(data)
+  // dumpsys normally reports tenths of a degree. Some vendors return decimal °C or milli-°C.
+  const temperature =
+    rawTemp / (Math.abs(rawTemp) >= 1000 ? 1000 : decimalTemp && Math.abs(rawTemp) <= 90 ? 1 : 10)
   const speeds = new Map(
     Array.from(data.matchAll(/\/(cpu\d+)\/cpufreq\/scaling_cur_freq:(\d+)/g), (m) => [
       m[1],
@@ -363,18 +384,26 @@ export function metrics(data: string): Sample {
   const before = counters(start)
   const after = end ? counters(end) : before
   const cpu = Array.from(after, ([id, current]) => {
-    const last = before.get(id)
+    const last = end ? before.get(id) : undefined
     const ticks = current.total - (last?.total ?? 0)
     const busy = last && ticks > 0 ? ticks - (current.idle - last.idle) : undefined
     const load = busy != null && busy >= 0 && busy <= ticks ? busy / ticks : undefined
     return { id, ...current, load, mhz: speeds.get(id) || undefined }
   })
   const temperatures = new Map<string, number>()
-  for (const match of data.matchAll(/Temperature\{mValue=(-?[\d.]+),\s*mType=\d+,\s*mName=(CPU[^,}\s]*)/gi)) {
-    const value = Number(match[1])
-    if (Number.isFinite(value)) temperatures.set(match[2], value)
+  for (const match of data.matchAll(/Temperature\{([^}\r\n]+)}/g)) {
+    const fields = match[1]
+    const name = fields.match(/mName\s*=\s*([^,}]+)/)?.[1].trim()
+    if (!name || !(/^cpu/i.test(name) || /mType\s*=\s*(?:0|CPU)\b/i.test(fields))) continue
+    const raw = Number(fields.match(/mValue\s*=\s*(-?[\d.]+)/)?.[1])
+    const value = Math.abs(raw) >= 1000 ? raw / 1000 : raw
+    if (value >= -50 && value <= 160) temperatures.set(name, value)
   }
   const sum = [...temperatures.values()].reduce((a, b) => a + b, 0)
+  const user = data.match(/^__USER__(\d+)$/m)?.[1]
+  const profile =
+    data.match(/topResumedActivity.*?\su(\d+)\s/)?.[1] ??
+    data.match(/(?:mResumedActivity|\bResumedActivity).*?\su(\d+)\s/)?.[1]
   const foreground =
     data.match(/topResumedActivity.*?\s([\w.]+)\//)?.[1] ||
     data.match(/(?:mResumedActivity|\bResumedActivity).*?\s([\w.]+)\//)?.[1] ||
@@ -383,14 +412,14 @@ export function metrics(data: string): Sample {
   return {
     uptime: parseFloat(data),
     total,
-    used: total - (Number.isFinite(free) ? free : field('MemFree')),
+    used: total > 0 && available >= 0 && available <= total ? total - available : NaN,
     cpu,
     cpuTemperature: temperatures.size ? Number((sum / temperatures.size).toPrecision(3)) : undefined,
-    foreground,
-    user: data.match(/^__USER__(\d+)$/m)?.[1],
-    level: field('level'),
-    temperature: field('temperature') / 10,
-    voltage: field('voltage') / 1000
+    foreground: user && profile && user !== profile ? '' : foreground,
+    user,
+    level: capacity > 0 && level >= 0 && level <= capacity ? Math.round((100 * level) / capacity) : NaN,
+    temperature: temperature >= -50 && temperature <= 90 ? temperature : NaN,
+    voltage: voltage > 0 && voltage <= 20 ? voltage : NaN
   }
 }
 

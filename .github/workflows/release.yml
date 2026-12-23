@@ -69,7 +69,7 @@ jobs:
           npm test
       - name: Build installer
         run: |
-          npm run dist -- ${{ matrix.args }} --publish never
+          npm run dist -- ${{ matrix.args }} --config.directories.output=release --publish never
           mkdir installers
           mv release/*.${{ matrix.ext }} "installers/HiTools-v$VERSION-${{ matrix.platform }}.${{ matrix.ext }}"
       - name: Verify bundled ADB

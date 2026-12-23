@@ -2,7 +2,21 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type
 import { createPortal } from 'react-dom'
 import { useApp } from '../../store'
 import {
+  Info,
+  Ban,
+  CheckCircle,
+  Trash2,
+  Eraser,
   PackageSearch,
+  ShieldCheck,
+  Settings,
+  FolderOpen,
+  Logs,
+  Activity,
+  PanelsTopLeft,
+  Link2,
+  ChevronDown,
+  SlidersHorizontal,
   Download,
   Play,
   Square,
@@ -12,14 +26,16 @@ import {
   ZoomIn,
   ZoomOut
 } from 'lucide-react'
-import type { Package, PackageAction } from '../../../../shared/adb'
-import { Menu, type Popup, type Action } from '../../components/widgets'
+import type { Package, PackageAction, InstallOptions } from '../../../../shared/adb'
+import { at, Menu, type Popup, type Action } from '../../components/widgets'
 import { Target, Filter, matches, Refresh, Status } from './common'
 import { PackageDialog, PackageIcons, PackageList, packageStatus } from './PackageViews'
+import { AppToolDialog, InstallDialog, type AppPanel } from './AppToolDialogs'
 import { usePackages } from './usePackages'
 
 type AppAction = (NonNullable<Action> & { icon?: ReactNode }) | null
 
+const installDefaults: InstallOptions = { replace: true, test: false, downgrade: false, split: false }
 const layoutKey = 'adb.application.layout'
 function preferences() {
   try {
@@ -44,7 +60,11 @@ export function Applications() {
   const [popup, setPopup] = useState<Popup>()
   const [drop, setDrop] = useState(false)
   const container = useRef<HTMLDivElement>(null)
-  const { link } = useContext(Target)
+  const { link, navigate } = useContext(Target)
+  const [tool, openTool] = useState<{ title: AppPanel; pkg: string }>()
+  const [installOpen, showInstall] = useState(false)
+  const [options, setOptions] = useState(installDefaults)
+  const customInstall = options.split || options.downgrade || options.test || !options.replace
   const [focus, setFocus] = useState(link)
   const includeSystem = all || !!(focus && focus.system !== false)
   const s = usePackages(includeSystem, detailId)
@@ -58,21 +78,27 @@ export function Applications() {
   }, [user, grid])
   useLayoutEffect(() => {
     show(undefined)
+    openTool(undefined)
+    showInstall(false)
     setPopup(undefined)
     setDrop(false)
   }, [user, grid, s.active])
   useLayoutEffect(() => {
-    if (!link?.row.pkg) return
-    if (s.data && !s.reading && !s.busy && !s.data.rows.some((item) => item.id === link.row.pkg)) s.refresh()
+    setOptions(installDefaults)
+  }, [s.serial, s.sessionId])
+  useLayoutEffect(() => {
+    const pkg = link?.row?.pkg
+    if (!pkg || !link) return
+    if (s.data && !s.reading && !s.busy && !s.data.rows.some((item) => item.id === pkg)) s.refresh()
     setFocus(link)
-    setQuery(link.row.pkg)
+    setQuery(pkg)
     select([])
   }, [link])
   const list = useMemo(
     () =>
       (s.data?.rows || []).filter((app) =>
         focus
-          ? focus.user === user && app.id === focus.row.pkg
+          ? focus.user === user && app.id === focus.row?.pkg
           : matches(app.id + ' ' + (app.label || ''), query)
       ),
     [query, s.data, focus, user]
@@ -107,7 +133,7 @@ export function Applications() {
     useApp.setState({ pendingApk: { serial: s.serial, sessionId: s.sessionId, user, pkg: item.id } })
     useApp.getState().go('apk')
   }
-  function actions(targets: Package[]): AppAction[] {
+  function actions(targets: Package[], context = false): AppAction[] {
     const item = targets.length === 1 ? targets[0] : undefined
     const disabled = s.busy || !targets.length || s.reading
     const hasEnabled = targets.some((target) => target.enabled)
@@ -121,7 +147,12 @@ export function Applications() {
         )
     }
     const items: AppAction[] = [
-      { title: '应用信息', disabled: s.busy || !item, run: () => show(item?.id) },
+      {
+        title: '应用信息',
+        icon: context ? <Info size={15} /> : undefined,
+        disabled: s.busy || !item,
+        run: () => show(item?.id)
+      },
       null,
       item?.frozen
         ? { title: '解冻并启动', icon: <Play size={14} />, disabled, run: () => void s.operate('thaw', item) }
@@ -133,10 +164,27 @@ export function Applications() {
           },
       { title: '停止', icon: <Square size={13} />, disabled, run: () => act('stop') }
     ]
-    if (hasEnabled || !targets.length) items.push({ title: '禁用', disabled, run: () => act('disable') })
-    if (hasDisabled) items.push({ title: '启用', disabled, run: () => act('enable') })
+    if (hasEnabled || !targets.length)
+      items.push({
+        title: '禁用',
+        icon: context ? <Ban size={15} /> : undefined,
+        disabled,
+        run: () => act('disable')
+      })
+    if (hasDisabled)
+      items.push({
+        title: '启用',
+        icon: context ? <CheckCircle size={15} /> : undefined,
+        disabled,
+        run: () => act('enable')
+      })
     items.push(
-      { title: '清除数据', disabled, run: () => act('clear') },
+      {
+        title: '清除数据',
+        icon: context ? <Eraser size={15} /> : undefined,
+        disabled,
+        run: () => act('clear')
+      },
       null,
       {
         title: '分析应用',
@@ -152,10 +200,41 @@ export function Applications() {
         disabled,
         run: () => act('exportApk')
       },
+      ...(context && item ? [null, ...tools(item)] : []),
       null,
-      { title: '卸载', disabled, run: () => act('uninstall') }
+      {
+        title: '卸载',
+        icon: context ? <Trash2 size={15} /> : undefined,
+        disabled,
+        run: () => act('uninstall')
+      }
     )
     return items
+  }
+  function tools(item: Package): Action[] {
+    if (!user) return []
+    const pkg = item.id
+    const open = (title: AppPanel) => () => openTool({ title, pkg })
+    const jump = (page: '日志' | '性能') => () => navigate?.({ page, pkg, user })
+    return [
+      { title: '应用权限管理', icon: <ShieldCheck size={15} />, run: open('应用权限管理') },
+      {
+        title: '打开应用设置',
+        icon: <Settings size={15} />,
+        run: () => void s.run('appSettings', pkg, user)
+      },
+      { title: '打开应用目录', icon: <FolderOpen size={15} />, run: open('打开应用目录') },
+      null,
+      { title: '查看应用日志', icon: <Logs size={15} />, run: jump('日志') },
+      { title: '查看应用性能', icon: <Activity size={15} />, run: jump('性能') },
+      { title: 'Activity 管理', icon: <PanelsTopLeft size={15} />, run: open('Activity 管理') },
+      {
+        title: 'Deep Link 调试',
+        icon: <Link2 size={15} />,
+        run: open('Deep Link 调试'),
+        disabled: !item.enabled
+      }
+    ]
   }
   function zoom(direction: number) {
     setSize((current) =>
@@ -196,7 +275,7 @@ export function Applications() {
       items.push({ title: '复制选中包名（' + ids.length + '）', run: () => copyNames(ids) })
     } else {
       const item = list.find((a) => a.id === ids[0])
-      if (item) items.push(...actions([item]))
+      if (item) items.push(...actions([item], true))
     }
     if (items.length) setPopup({ x: e.clientX, y: e.clientY, items })
   }
@@ -255,9 +334,31 @@ export function Applications() {
           系统应用
         </label>
         <Refresh state={s} />
-        <button disabled={s.busy || s.reading || !user} onClick={() => s.install()}>
-          <PackagePlus size={15} />
-          安装 APK
+        <div className="app-install">
+          <button
+            disabled={s.busy || s.reading || !user}
+            title={options.split ? '选择同一应用的主包与分包' : '选择 APK 或 APKS 文件'}
+            onClick={() => s.install(options)}
+          >
+            <PackagePlus size={15} />
+            {options.split ? '合并安装' : '安装 APK'}
+          </button>
+          <button
+            title="安装选项"
+            aria-label="安装选项"
+            aria-pressed={customInstall}
+            disabled={s.busy || s.reading || !user}
+            onClick={() => showInstall(true)}
+          >
+            <SlidersHorizontal size={14} />
+          </button>
+        </div>
+        <button
+          disabled={!app || s.busy || s.reading || !user}
+          aria-haspopup="menu"
+          onClick={(e) => app && setPopup(at(e.currentTarget, tools(app)))}
+        >
+          应用工具 <ChevronDown size={13} />
         </button>
         <span className="spacer" />
         <button title="放大图标" disabled={!canZoom || size >= 256} onClick={() => zoom(1)}>
@@ -312,14 +413,16 @@ export function Applications() {
           onDrop={(e) => {
             e.preventDefault()
             setDrop(false)
-            void s.install(Array.from(e.dataTransfer.files))
+            void s.install(options, Array.from(e.dataTransfer.files))
           }}
         >
           {grid ? <PackageIcons {...view} itemSize={size} /> : <PackageList {...view} />}
           {(drop || !list.length) && (
             <div className="device-placeholder">
               {drop
-                ? '松开以安装 APK'
+                ? options.split
+                  ? '松开以合并安装拆分 APK'
+                  : '松开以安装 APK 或 APKS'
                 : s.reading
                   ? '正在读取应用信息…'
                   : s.error || (!includeSystem ? '未找到应用，可勾选「系统应用」查看全部' : '未找到应用')}
@@ -339,6 +442,17 @@ export function Applications() {
         {multiple ? '已选中 ' + chosen.length + ' 个应用' : app && app.id + ' · ' + packageStatus(app)}
         {multiple && s.message && '　' + s.message}
       </Status>
+      {s.active && user && tool && <AppToolDialog {...tool} user={user} close={() => openTool(undefined)} />}
+      {s.active && user && installOpen && (
+        <InstallDialog
+          initial={options}
+          save={(value) => {
+            setOptions(value)
+            showInstall(false)
+          }}
+          close={() => showInstall(false)}
+        />
+      )}
       {s.active && info && user && <PackageDialog key={info.id} info={info} close={() => show(undefined)} />}
     </>
   )

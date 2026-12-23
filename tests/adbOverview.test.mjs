@@ -142,3 +142,34 @@ test('overview prefers the top activity and keeps logical size when resource qua
   assert.equal(data.逻辑分辨率, '891 × 411 dp')
   assert.equal(data.深色模式, '未开启')
 })
+
+test('overview reads quick settings separately from the effective display theme', () => {
+  const data = snapshot({
+    uid: '2000',
+    user: '10',
+    props: '[debug.layout]: [true]',
+    system: 'show_touches=0\npointer_location=1\naccelerometer_rotation=1\nscreen_off_timeout=45000',
+    night: 'Night mode: auto',
+    config: 'config: en-rUS-land-night-560dpi'
+  })
+  assert.deepEqual(data.quick, {
+    show_touches: '0',
+    pointer_location: '1',
+    'debug.layout': '1',
+    accelerometer_rotation: '1',
+    screen_off_timeout: '45000',
+    night: 'auto'
+  })
+  assert.equal(data.深色模式, '已开启')
+  const defaults = snapshot({ uid: '2000', props: '[ro.product.model]: [Phone]', system: 'font_scale=1.0' })
+  for (const key of ['show_touches', 'pointer_location', 'debug.layout'])
+    assert.equal(defaults.quick[key], '0')
+  const invalid = snapshot({
+    uid: '2000',
+    props: '[debug.layout]: [unknown]',
+    system: 'pointer_location=invalid\nshow_touches=-1\nscreen_off_timeout=abc\naccelerometer_rotation=2',
+    night: 'Permission denied'
+  })
+  for (const key of Object.keys(data.quick)) assert.equal(invalid.quick[key], undefined)
+  assert.equal(snapshot({ uid: '2000' }).quick.show_touches, undefined)
+})

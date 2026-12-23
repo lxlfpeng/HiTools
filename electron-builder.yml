@@ -1,7 +1,7 @@
 appId: dev.lxlfpeng.hitools
 productName: HiTools
 directories:
-  output: release
+  output: release/local.noindex
 files:
   - out/**/*
 asar: true

@@ -38,18 +38,28 @@ export function layerFrames(dump: string, layers: string[]) {
   return samples.length ? samples : undefined
 }
 
-export async function readPerformance(shell: Shell) {
+export async function readPerformance(
+  shell: Shell,
+  commandText = metricsCommand,
+  frames = true,
+  displayProbe?: { retry: number }
+) {
+  if (!frames) return metrics(await shell(commandText))
   const [data, display] = await Promise.all([
-    shell(metricsCommand).then(metrics),
-    shell('dumpsys SurfaceFlinger 2>/dev/null | grep -oE "flips=[0-9]+" | head -1', 3000)
-      .then((value) => ({ flips: value.match(/flips=(\d+)/)?.[1], time: performance.now() }))
-      .catch(() => undefined)
+    shell(commandText).then(metrics),
+    displayProbe && performance.now() < displayProbe.retry
+      ? undefined
+      : shell('dumpsys SurfaceFlinger 2>/dev/null | grep -oE "flips=[0-9]+" | head -1', 3000)
+          .then((value) => ({ flips: value.match(/flips=(\d+)/)?.[1], time: performance.now() }))
+          .catch(() => undefined)
   ])
   if (display?.flips !== undefined) {
     data.flips = Number(display.flips)
     data.flipTime = display.time
     return data
   }
+  // Unsupported flip counters otherwise require a full SurfaceFlinger dump every second.
+  if (displayProbe && performance.now() >= displayProbe.retry) displayProbe.retry = performance.now() + 30000
   const pkg = data.foreground
   if (!packageId.test(pkg)) return data
   const list = await shell('dumpsys SurfaceFlinger --list', 3000).catch(() => '')

@@ -1,12 +1,14 @@
 import { lazy, Suspense, useEffect, useState, useRef } from 'react'
-import { ScreenShare, Settings, Smartphone, Wifi, Unplug } from 'lucide-react'
+import { ScreenShare, Settings, Smartphone, Wifi, Unplug, QrCode } from 'lucide-react'
 import type { Device, PackageResult } from '../../../../shared/adb'
 import { useApp } from '../../store'
+import { WirelessPairDialog } from './WirelessPairDialog'
 import { FlatDialog } from '../../components/FlatDialog'
 import { CaptureHistory, HistoryButton, useCaptureHistory } from './CaptureHistory'
 import { Target, bridge, reason, type ProcessLink } from './common'
 import { Overview, AdbCliButton, type OverviewControls } from './Overview'
 import { Files } from './Files'
+import { PerfHistory } from './PerfDialogs'
 import { Applications } from './Applications'
 import { PackageReports } from './usePackages'
 import { AdbSettings } from './AdbSettings'
@@ -44,6 +46,7 @@ function state(d: Device) {
 
 export default function Adb() {
   const visible = useApp((s) => s.routes[s.cursor] === 'adb')
+  const [perfHistory, showPerfHistory] = useState(false)
   const [managing, setManaging] = useState(false)
   const [selectedTab, setTab] = useState<Page>('概览')
   const [embeddedId, bindEmbedded] = useState<number>()
@@ -53,13 +56,22 @@ export default function Adb() {
   const [failure, fail] = useState('')
   const [info, setInfo] = useState('')
   const [busy, setBusy] = useState(false)
-  const [dialog, show] = useState<'connect' | 'settings' | null>(null)
+  const [dialog, show] = useState<'connect' | 'pair' | 'settings' | null>(null)
   const [address, setAddress] = useState('')
-  const [code, setCode] = useState('')
   const [revision, refresh] = useState(0)
   const generation = useRef(0)
   const device = devices.find((d) => d.serial === serial)
   const online = device?.state === 'device'
+  const [perfActive, markPerf] = useState<Record<number, string>>({})
+  useEffect(
+    () =>
+      bridge.onPerf((_, session, state) => {
+        const badge = state.recording ? (state.paused ? '性能录制已暂停' : '性能录制中') : ''
+        markPerf((prev) => ((prev[session] || '') === badge ? prev : { ...prev, [session]: badge }))
+      }),
+    []
+  )
+  const perfBadge = device?.sessionId && perfActive[device.sessionId]
   // A new transport needs a fresh selection before it can take over the embedded player.
   const tab = selectedTab === '投屏' && (!online || device.sessionId !== embeddedId) ? '概览' : selectedTab
   useEffect(() => {
@@ -141,15 +153,14 @@ export default function Adb() {
     setBusy(true)
     setInfo('')
     try {
-      const result = await bridge.run(serial, kind, arg, kind === 'connect' ? code.trim() : '')
+      const result = await bridge.run(serial, kind, arg)
       if (kind === 'rootMode' && result) setDevices([])
-      if (kind === 'connect' && !code.trim()) select(arg)
+      if (kind === 'connect') select(arg)
       if (typeof result === 'string') setInfo(result)
     } catch (e) {
       setInfo(reason(e))
     } finally {
       setBusy(false)
-      setCode('')
     }
   }
 
@@ -220,6 +231,9 @@ export default function Adb() {
               }}
             >
               {name}
+              {name === '性能' && perfBadge && (
+                <span aria-hidden="true" title={perfBadge} className="perf-dot" />
+              )}
             </button>
           ))}
         </div>
@@ -287,6 +301,8 @@ export default function Adb() {
           <div className="adb-bar overview-tools">
             <AdbCliButton busy={busy} action={action} />
             <HistoryButton library={library} />
+            <button onClick={() => showPerfHistory(true)}>性能历史</button>
+            {perfHistory && visible && <PerfHistory close={() => showPerfHistory(false)} />}
           </div>
           <div className="adb-empty">
             <Smartphone size={42} />
@@ -295,6 +311,10 @@ export default function Adb() {
               {failure ? '请在 ADB 设置中检查来源并测试连接。' : '开启 USB 调试并连接设备，或使用无线调试。'}
             </p>
             <div className="adb-bar">
+              <button onClick={() => show('pair')} disabled={busy}>
+                <QrCode size={15} />
+                无线配对
+              </button>
               <button onClick={() => show('connect')} disabled={busy}>
                 <Wifi size={15} />
                 无线连接
@@ -324,19 +344,30 @@ export default function Adb() {
           }}
         />
       )}
+      {dialog === 'pair' && (
+        <WirelessPairDialog
+          close={() => show(null)}
+          initialHost={address.trim().replace(/:\d*$/, '')}
+          done={({ host, serial }, message) => {
+            show(null)
+            setAddress(serial?.startsWith(host + ':') ? serial : host + ':')
+            if (serial) select(serial)
+            setInfo(message)
+            refresh((n) => n + 1)
+          }}
+        />
+      )}
       {dialog === 'connect' && (
         <FlatDialog
-          title="无线调试"
+          title="无线连接"
           width={416}
-          onCancel={() => {
-            show(null)
-            setCode('')
-          }}
+          onCancel={() => show(null)}
+          okLabel="连接"
+          okDisabled={!address.trim()}
           onOk={() => action('connect', address.trim())}
         >
           <p className="adb-tip">
-            填写设备无线调试页的 IP
-            地址和端口。首次配对时，请使用配对弹窗的端口和六位配对码。配对后再用连接端口连接。
+            请输入已配对设备在「无线调试」主页显示的 IP 地址和连接端口。首次使用请先通过「无线配对」完成配对。
           </p>
           <input
             className="rename-field"
@@ -344,15 +375,6 @@ export default function Adb() {
             placeholder="192.168.1.10:端口"
             value={address}
             onChange={(e) => setAddress(e.target.value)}
-          />
-          <input
-            className="rename-field"
-            aria-label="配对码"
-            type="password"
-            placeholder="配对码（已配对请留空）"
-            maxLength={6}
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
           />
         </FlatDialog>
       )}

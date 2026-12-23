@@ -3,6 +3,7 @@ import { Ellipsis } from 'lucide-react'
 
 export type Action = {
   title: string
+  icon?: ReactNode
   run: () => void
   disabled?: boolean
   checked?: boolean
@@ -79,6 +80,7 @@ export function Menu({ popup, close }: { popup: Popup; close: () => void }) {
                 item.run()
               }}
             >
+              {item.icon}
               {item.title}
             </button>
           ) : (

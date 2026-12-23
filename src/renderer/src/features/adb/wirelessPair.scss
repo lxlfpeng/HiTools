@@ -1,0 +1,130 @@
+.flat-dialog .flat-content:has(> .wireless-pair) {
+  padding-block: 10px;
+}
+.flat-dialog .wireless-pair {
+  [role='tablist'] {
+    display: flex;
+    padding: 3px;
+    border-radius: 7px;
+    background: var(--subtle);
+    border: 1px solid var(--line);
+    button {
+      flex: 1;
+      height: 28px;
+      gap: 6px;
+      border-radius: 5px;
+      color: var(--hint);
+      &[aria-selected='false']:enabled:hover {
+        background: var(--hover);
+      }
+      &[aria-selected='true'] {
+        color: white;
+        font-weight: 600;
+        background: var(--native-selection);
+      }
+    }
+  }
+  [role='tabpanel']:not([hidden]),
+  form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  [role='tabpanel'] {
+    height: clamp(314px, calc(100vh - 136px), 340px);
+    margin-top: 10px;
+  }
+  form {
+    height: 100%;
+  }
+  p {
+    margin: 0;
+    line-height: 1.6;
+  }
+  [role='alert'] {
+    color: var(--error);
+    overflow-wrap: anywhere;
+    overflow: auto;
+    max-height: 72px;
+  }
+  .pair-scan,
+  .pair-fields {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-radius: 7px;
+    background: var(--subtle);
+  }
+  .pair-scan {
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: var(--hint);
+    canvas {
+      border-radius: 6px;
+      max-width: 100%;
+      height: auto;
+    }
+    [role='alert'] {
+      max-width: 300px;
+      text-align: center;
+    }
+    .qr-pair-time {
+      font-variant-numeric: tabular-nums;
+    }
+  }
+  .pair-fields {
+    padding: 18px 15px 12px;
+    gap: 18px;
+    .pair-address {
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 12px;
+    }
+    label {
+      display: grid;
+      gap: 7px;
+      min-width: 0;
+    }
+    input.rename-field {
+      min-width: 0;
+      height: 32px;
+      &[type='password'] {
+        height: 42px;
+        letter-spacing: 18px;
+        text-indent: 18px;
+        text-align: center;
+        font-size: 21px;
+      }
+    }
+    p {
+      font-size: 12px;
+      max-height: 56px;
+    }
+    .pair-tip {
+      color: var(--hint);
+    }
+  }
+  .pair-refresh,
+  .pair-submit {
+    height: 32px;
+    border-radius: 5px;
+  }
+  .pair-refresh {
+    align-self: center;
+    gap: 6px;
+    padding: 0 14px;
+    color: var(--accent-link);
+    &:hover:enabled {
+      background: var(--hover);
+    }
+  }
+  .pair-submit {
+    color: white;
+    background: var(--native-selection);
+    &:hover:enabled {
+      filter: brightness(1.08);
+    }
+  }
+}

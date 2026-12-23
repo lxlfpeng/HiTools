@@ -1,6 +1,27 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Eye, LayoutGrid, List, RefreshCw } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpDown,
+  Camera,
+  ChevronDown,
+  Download,
+  Eye,
+  FileText,
+  Film,
+  FolderOpen,
+  FolderCog,
+  HardDrive,
+  Image,
+  LayoutGrid,
+  List,
+  Music,
+  RefreshCw,
+  ScanLine,
+  type LucideIcon
+} from 'lucide-react'
 import { FileSelection } from './FileSelection'
 import PathBar from 'luna-path-bar/react'
 import Split, { LunaSplitPaneItem as Pane } from 'luna-split-pane/react'
@@ -13,7 +34,7 @@ import 'luna-path-bar/css'
 import 'luna-split-pane/css'
 import type { Entry, AdbResults, Transfer } from '../../../../shared/adb'
 import { FlatDialog } from '../../components/FlatDialog'
-import { Menu, type Popup } from '../../components/widgets'
+import { at, Menu, type Popup } from '../../components/widgets'
 import { useApp } from '../../store'
 import { bridge, bytes, FieldDialog, Filter, reason, Target, matches } from './common'
 import { FilePreview } from './FilePreview'
@@ -93,7 +114,7 @@ export function Files() {
   const selected = selection.length === 1 ? selection[0] : undefined
   const [query, filter] = useState('')
   const [dialog, show] = useState<'mkdir' | 'rename' | 'preview'>()
-  const [popup, setPopup] = useState<Popup>()
+  const [popup, setPopup] = useState<Popup & { quick?: boolean }>()
   const [busy, setBusy] = useState(false)
   const [reading, setReading] = useState(false)
   const [error, fail] = useState('')
@@ -132,8 +153,8 @@ export function Files() {
     input.addEventListener('blur', commit, true)
     return () => input.removeEventListener('blur', commit, true)
   }, [barVersion, path])
-  async function go(next: string, at?: number) {
-    const target = clean(next)
+  async function go(next: string, { position, fallback }: { position?: number; fallback?: string } = {}) {
+    let target = clean(next)
     const id = ++generation.current
     setReading(true)
     fail('')
@@ -141,9 +162,21 @@ export function Files() {
     edit(false)
     setPopup(undefined)
     try {
-      const listing = await bridge.run(serial, 'files', target)
+      let listing
+      try {
+        listing = await bridge.run(serial, 'files', target)
+      } catch (error) {
+        if (id !== generation.current) return
+        if (
+          !fallback ||
+          !/目录不存在或无权访问|no such file or directory|permission denied/i.test(reason(error))
+        )
+          throw error
+        target = fallback
+        listing = await bridge.run(serial, 'files', target)
+      }
       if (id !== generation.current) return
-      if (at !== undefined) setIndex(at)
+      if (position !== undefined) setIndex(position)
       else if (target !== path) {
         setHistory([...history.slice(0, index + 1), target])
         setIndex(index + 1)
@@ -159,6 +192,30 @@ export function Files() {
         resetBar((v) => v + 1)
       }
     }
+  }
+  function quickAccess(trigger: HTMLElement) {
+    const folder = (title: string, Icon: LucideIcon, path: string, fallback?: string) => ({
+      title,
+      icon: <Icon size={15} aria-hidden="true" />,
+      tip: fallback ? path + ' 或 ' + fallback : path,
+      run: () => go(path, { fallback })
+    })
+    setPopup({
+      quick: true,
+      ...at(trigger, [
+        folder('内部存储', HardDrive, '/sdcard'),
+        null,
+        folder('下载', Download, '/sdcard/Download'),
+        folder('相册', Camera, '/sdcard/DCIM/Camera', '/sdcard/DCIM'),
+        folder('截图', ScanLine, '/sdcard/Pictures/Screenshots', '/sdcard/DCIM/Screenshots'),
+        folder('图片', Image, '/sdcard/Pictures'),
+        folder('视频', Film, '/sdcard/Movies'),
+        folder('音乐', Music, '/sdcard/Music'),
+        folder('文档', FileText, '/sdcard/Documents'),
+        null,
+        folder('Android/data', FolderCog, '/sdcard/Android/data')
+      ])
+    })
   }
   useEffect(() => {
     if (active) {
@@ -283,14 +340,14 @@ export function Files() {
         <button
           title="后退"
           disabled={busy || reading || !index}
-          onClick={() => go(history[index - 1], index - 1)}
+          onClick={() => go(history[index - 1], { position: index - 1 })}
         >
           <ArrowLeft />
         </button>
         <button
           title="前进"
           disabled={busy || reading || index >= history.length - 1}
-          onClick={() => go(history[index + 1], index + 1)}
+          onClick={() => go(history[index + 1], { position: index + 1 })}
         >
           <ArrowRight />
         </button>
@@ -303,6 +360,17 @@ export function Files() {
         </button>
         <button title="刷新" disabled={busy || reading} onClick={() => go(path)}>
           <RefreshCw />
+        </button>
+        <button
+          className="quick-access"
+          aria-haspopup="menu"
+          aria-expanded={!!popup?.quick}
+          disabled={busy || reading || editing || !active}
+          onClick={(e) => quickAccess(e.currentTarget)}
+        >
+          <FolderOpen />
+          快速访问
+          <ChevronDown />
         </button>
         <div
           ref={bar}

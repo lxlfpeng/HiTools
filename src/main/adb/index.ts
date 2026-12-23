@@ -1,3 +1,4 @@
+import { perfSessions } from './perfSessions'
 import { app, clipboard, ClipboardItem, dialog, ipcMain, type BrowserWindow } from 'electron'
 import { join, posix } from 'node:path'
 import { checkServer } from './server'
@@ -26,6 +27,7 @@ import { apkVersions } from './apkTransfer'
 import { analysisReader } from './apkReader'
 import { processInfo, signalAccess } from './processActions'
 import { applyPackageAction, clearCachedUsage, launcher, runPackageBatch } from './packageActions'
+import { appTool } from './appTools'
 import { packageService } from './apps'
 import { recordScreen, stopRecording, recordingInProgress } from './recording'
 import { closeMedia, installMedia, mediaUrl } from './media'
@@ -39,10 +41,11 @@ import {
 } from './captureLibrary'
 import { cliStream, deviceShell, verifiedStream, type Stream } from './streams'
 import { stableCastIdentity } from '../../shared/screencast'
-import { installApks } from './install'
+import { installApks, installOptions } from './install'
 import { castWindows } from './screencast/window'
+import { pairViaQr } from './qrPairing'
 import { createDeviceManager, deviceInfo, wirelessMode } from './deviceManager'
-import { overview, overviewCommand } from './deviceOverview'
+import { changeQuickSetting, overview, overviewCommand } from './deviceOverview'
 import { openAdbCli, rootMode } from './overview'
 import { child, devices, packageId, processes, quote, remotePath, topCommand } from './protocol'
 import { client, deviceAt, isPng, run } from './client'
@@ -69,6 +72,7 @@ function assertPackage(name: string) {
 
 export function installAdb(getWindow: () => BrowserWindow | null) {
   const profile = app.getPath('userData')
+  const perf = perfSessions(join(profile, 'performance'))
   const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'build')
   const bundled = join(resources, 'adb', process.platform, adbName)
   let options = readSource(profile)
@@ -104,6 +108,13 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     await detecting
   }
   let manager: BrowserWindow | null = null
+  let pairing: { owner: BrowserWindow; id: string; controller: AbortController } | undefined
+  function cancelPairing(owner?: BrowserWindow) {
+    if (pairing && (!owner || owner === pairing.owner)) {
+      pairing.controller.abort()
+      pairing = undefined
+    }
+  }
   let scanGeneration = 0
   let serverGeneration = 0
   let sessionId = 0
@@ -149,6 +160,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
   const scanLists = new Map<string, { user: string; ids: Map<string, string | undefined> }>()
   const scanReader = analysisReader()
   function forget(serial: string) {
+    perf.close(serial)
     casts.detach(serial)
     scanLists.delete(serial)
     scanReader.disconnect(serial)
@@ -184,12 +196,14 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     proc?.kill()
   }
   function reset() {
+    cancelPairing()
     apkReader.cancel()
     scanReader.cancel()
     scanLists.clear()
     serverGeneration++
     scanGeneration++
     for (const serial of services.keys()) closePackages(serial)
+    perf.reset()
     casts.reset()
     states.clear()
     clearTransfers()
@@ -248,6 +262,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       if (!canCloseOwner(win)) event.preventDefault()
     })
     win.on('closed', () => {
+      cancelPairing(win)
       if (win !== getWindow()) return
       // Prevent pending MP4 finalizers from publishing discarded clips after macOS reopens.
       stopRecording(undefined, undefined, true)
@@ -255,9 +270,15 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       closeMedia(undefined, undefined, true)
     })
     win.webContents.on('did-start-navigation', (event) => {
-      if (event.isMainFrame && !event.isSameDocument) resetOwner()
+      if (event.isMainFrame && !event.isSameDocument) {
+        cancelPairing(win)
+        resetOwner()
+      }
     })
-    win.webContents.on('render-process-gone', resetOwner)
+    win.webContents.on('render-process-gone', () => {
+      cancelPairing(win)
+      resetOwner()
+    })
   })
   function target(serial: string, batch = false) {
     const session = states.get(serial)
@@ -460,6 +481,39 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
         throw error
       }
     }
+    if (action === 'cancelQrPair') {
+      if (pairing?.id === arg) cancelPairing(win)
+      return
+    }
+    if (action === 'qrPair') {
+      if (!arg || arg.length > 64) throw Error('无效的配对请求')
+      if (pairing) throw Error('已有窗口正在扫码配对，请先关闭该二维码')
+      const controller = new AbortController()
+      const { signal } = controller
+      pairing = { owner: win, id: arg, controller }
+      try {
+        await ensureProgram()
+        const current = path
+        await checkServer(protocol)
+        signal.throwIfAborted()
+        return await pairViaQr(
+          async (args, timeout, input) => {
+            signal.throwIfAborted()
+            if (current !== path || stamp !== executableStamp(current)) throw Error('ADB 已切换，请重试')
+            return (await run(current, args, timeout, input, signal)).toString()
+          },
+          (progress) => {
+            if (!signal.aborted) win.webContents.send('adb:qr-pair', arg, progress)
+          },
+          signal
+        )
+      } catch (e) {
+        if (signal.aborted) throw Error('扫码配对已取消，请重新生成二维码')
+        throw e
+      } finally {
+        if (pairing?.controller === controller) pairing = undefined
+      }
+    }
     if (action === 'connect') {
       const addr = arg.match(/^([a-zA-Z0-9][\w.-]*|\[[\da-fA-F:]+\]):(\d+)$/)
       if (!addr) throw Error('请输入 IP 地址和端口，例如 192.168.1.10:5555')
@@ -486,6 +540,12 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     }
     if (action === 'revealDownload') return revealDownload(serial, arg)
     if (action === 'recordings') return recordings()
+    if (action === 'perfHistory') return perf.history.list()
+    if (action === 'perfRead') return perf.history.read(arg)
+    if (action === 'perfRemove') {
+      await perf.history.remove(arg)
+      return '已删除记录'
+    }
     if (action === 'captureHistory') return captureHistory()
     if (action === 'revealCapture') return revealCapture(serial, arg)
     const notifyLibrary = () => {
@@ -504,6 +564,21 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     const confirm = deviceConfirmation(win, serial)
     const opening = action === 'openCast' || action === 'openEmbedded'
     const adb = target(serial, action === 'install' || opening)
+    if (action === 'perfControl') {
+      if (!session?.sessionId || String(session.sessionId) !== listedVersion)
+        throw Error('设备已变化，请重新选择')
+      const id = session.sessionId
+      return perf.control(
+        serial,
+        adb,
+        processList,
+        (view) => {
+          if (!win.isDestroyed()) win.webContents.send('adb:perf', serial, id, view)
+        },
+        arg,
+        value
+      )
+    }
     if (opening) {
       if (!session || String(session.sessionId) !== arg) throw Error('设备连接已变化，请重新选择设备')
       const requestId = action === 'openEmbedded' ? ++embeddedRequest : undefined
@@ -604,6 +679,13 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       }
       case 'overview':
         return overview(await adb.shell(overviewCommand), serial)
+      case 'quickSetting': {
+        const match = typeof listedVersion === 'string' && listedVersion.match(/^(\d+):(\d+)$/)
+        if (!match || !session?.sessionId || String(session.sessionId) !== match[1])
+          throw Error('设备连接已变化，请刷新概览')
+        const user = match[2]
+        return changeQuickSetting(arg, value, user, (cmd) => adb.packageShell(cmd, user))
+      }
       case 'key':
         if (!['3', '4', '19', '20', '21', '22', '23', '24', '25', '26', '187'].includes(arg))
           throw Error('不支持的按键')
@@ -697,6 +779,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
         return files.length ? transfers.upload(arg, files) : ''
       }
       case 'install': {
+        const options = installOptions(arg)
         await adb.checkUser(value)
         const files =
           dropped ??
@@ -704,20 +787,28 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
             await dialog.showOpenDialog(win, {
               properties: ['openFile', 'multiSelections'],
               title: '安装 APK',
-              filters: [{ name: 'APK', extensions: ['apk'] }]
+              filters: options.split
+                ? [{ name: '同一应用的主包和分包', extensions: ['apk'] }]
+                : [{ name: 'APK / APKS', extensions: ['apk', 'apks'] }]
             })
           ).filePaths
-        return installApks(adb, value, files, (name, index) => {
-          if (win.isDestroyed()) throw Error('窗口已关闭')
-          win.webContents.send('adb:package-progress', {
-            serial,
-            user: value,
-            operation: '安装',
-            name,
-            index,
-            total: files.length
-          })
-        })
+        return installApks(
+          adb,
+          value,
+          files,
+          (name, index) => {
+            if (win.isDestroyed()) throw Error('窗口已关闭')
+            win.webContents.send('adb:package-progress', {
+              serial,
+              user: value,
+              operation: '安装',
+              name,
+              index,
+              total: options.split ? 1 : files.length
+            })
+          },
+          options
+        )
       }
       case 'scanApps': {
         if (!session?.sessionId) throw Error('设备连接已变化')
@@ -821,6 +912,13 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
         inventories.set(serial, { user, packages })
         return { user, rows }
       }
+      case 'appTools':
+      case 'appSettings':
+      case 'grantPermission':
+      case 'revokePermission':
+      case 'startActivity':
+      case 'deepLink':
+        return appTool(adb, serviceFor(serial, adb).tools, action, arg, value)
       case 'appInfo':
         assertPackage(arg)
         return adb.shell('dumpsys package ' + arg, 45000)
@@ -1023,7 +1121,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       current
     )
   })
-  ipcMain.handle('adb:install-drop', (e, serial: string, user: string, files: string[]) => {
+  ipcMain.handle('adb:install-drop', (e, serial: string, user: string, files: string[], options = '') => {
     const win = valid(e)
     if (
       !win ||
@@ -1032,7 +1130,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       !files.every((file) => typeof file === 'string' && file)
     )
       throw Error('请从访达拖入本地 APK 文件')
-    return request(win, serial, 'install', '', user, { dropped: files })
+    return request(win, serial, 'install', options, user, { dropped: files })
   })
   ipcMain.handle('adb:drop', (e, serial: string, folder: string, files: string[]) => {
     const win = valid(e)
@@ -1047,6 +1145,8 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
         if (
           ![
             'connect',
+            'qrPair',
+            'cancelQrPair',
             'disconnect',
             'deviceInfo',
             'screenshot',

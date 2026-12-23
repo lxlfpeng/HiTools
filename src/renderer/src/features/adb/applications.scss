@@ -171,3 +171,95 @@
     justify-content: flex-end;
   }
 }
+
+.adb-bar .app-install {
+  display: inline-flex;
+  button:first-child {
+    border-radius: 4px 0 0 4px;
+  }
+  button:last-child {
+    padding: 0 5px;
+    border-left: 0;
+    border-radius: 0 4px 4px 0;
+  }
+}
+.app-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  user-select: text;
+  strong,
+  .tool-row,
+  .tool-search,
+  .tool-option,
+  .tool-folder {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  strong,
+  .tool-row > span,
+  .tool-folder > span {
+    min-width: 0;
+    flex: 1;
+  }
+  strong {
+    justify-content: space-between;
+  }
+  small {
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: normal;
+    line-height: 1.6;
+  }
+  button {
+    border: 1px solid var(--btn-line);
+    background: var(--btn);
+    padding: 5px 10px;
+    border-radius: 5px;
+    &:enabled:hover {
+      background: var(--btn-hover);
+    }
+  }
+  .tool-folder {
+    text-align: left;
+    padding: 10px 12px;
+  }
+  .tool-option {
+    align-items: flex-start;
+    cursor: pointer;
+    padding-block: 3px;
+  }
+  .tool-rows {
+    max-height: min(48vh, 400px);
+    overflow: auto;
+    border-block: 1px solid var(--line);
+    > small {
+      padding: 24px;
+      text-align: center;
+    }
+  }
+  .tool-row {
+    padding: 8px 4px;
+    min-height: 44px;
+    + .tool-row {
+      border-top: 1px solid var(--line);
+    }
+    > small,
+    button {
+      flex: none;
+    }
+    > small:last-child {
+      width: 48px;
+      text-align: center;
+    }
+    .granted {
+      color: var(--underline);
+    }
+  }
+  .error {
+    color: var(--error, #d74b4b);
+  }
+}

@@ -100,3 +100,363 @@
     }
   }
 }
+
+.adb .device-performance {
+  .device-toolbar.perf-toolbar {
+    height: 40px;
+    padding: 0 9px;
+    gap: 5px;
+    button,
+    select {
+      width: auto;
+      height: 26px;
+      gap: 4px;
+      padding: 0 6px;
+      border: 1px solid var(--btn-line);
+      background: var(--btn);
+      border-radius: 4px;
+      font: inherit;
+      color: inherit;
+    }
+    button svg {
+      width: 14px;
+      height: 14px;
+    }
+    .perf-target {
+      min-width: 112px;
+      max-width: clamp(115px, 19cqw, 245px);
+      justify-content: space-between;
+      span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      svg {
+        flex: none;
+      }
+    }
+    .perf-record {
+      background: var(--native-selection);
+      border-color: transparent;
+      color: white;
+      svg {
+        fill: currentColor;
+        width: 10px;
+      }
+      &.live {
+        background: #bc4141;
+      }
+      &:hover:enabled {
+        background: #255fba;
+      }
+    }
+  }
+  .perf-info {
+    padding-inline: 12px;
+    gap: 15px;
+    color: var(--muted);
+    > span {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    > span:first-child,
+    .battery-info {
+      flex: none;
+      overflow: visible;
+    }
+    .perf-live {
+      color: var(--error);
+      font-weight: 600;
+    }
+  }
+  .performance-charts {
+    flex: 1;
+    min-height: 0;
+    padding: 10px;
+    background: var(--bg);
+  }
+  .performance-cores {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    .luna-performance-monitor-chart {
+      height: 40px;
+    }
+    .luna-performance-monitor-header {
+      font-size: 10px;
+    }
+    &:has(> :nth-child(7)) {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  .perf-whole {
+    margin-bottom: 9px;
+    .performance-metric {
+      min-width: 0;
+    }
+    .perf-card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .performance-cores {
+      display: grid;
+    }
+  }
+}
+.perf-indicators,
+.perf-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  min-width: 0;
+}
+.perf-indicators {
+  display: flex;
+  margin-bottom: 9px;
+  padding: 10px 0;
+  > div {
+    flex: 1;
+    min-width: 0;
+    padding-inline: clamp(8px, 1.5cqw, 18px);
+    + div {
+      border-left: 1px solid var(--line);
+    }
+  }
+  span {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  b {
+    display: block;
+    margin-top: 3px;
+    font-size: clamp(15px, 1.9cqw, 21px);
+    font-weight: 600;
+  }
+  small {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+}
+.perf-whole,
+.perf-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  > :only-child {
+    grid-column: 1/-1;
+  }
+}
+.perf-scope,
+.perf-card header,
+.perf-stats,
+.perf-legends,
+.perf-exports,
+.perf-entry,
+.perf-modes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.perf-scope {
+  font-size: 12px;
+  margin: 10px 2px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  svg {
+    flex: none;
+  }
+}
+.perf-card {
+  padding: 10px 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  header {
+    border: 0 !important;
+    padding: 0 !important;
+    justify-content: space-between;
+    height: 20px !important;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  svg {
+    width: 100%;
+    height: 73px;
+    display: block;
+    cursor: crosshair;
+    margin: 5px 0;
+  }
+  > small {
+    display: block;
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+}
+.perf-stats,
+.perf-legends {
+  margin-top: 5px;
+  color: var(--muted);
+  justify-content: space-between;
+  font-size: 11px;
+  gap: 4px;
+  flex-wrap: wrap;
+  b {
+    font-weight: 500;
+    color: var(--text);
+  }
+  i {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 4px;
+    border-radius: 50%;
+  }
+}
+.perf-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  label {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 4px;
+    cursor: pointer;
+  }
+  .spacer {
+    flex: 1;
+  }
+  .perf-modes button {
+    flex: 1;
+  }
+  small {
+    font-size: 12px;
+    display: block;
+    color: var(--muted);
+    line-height: 1.55;
+  }
+  button,
+  select {
+    background: var(--btn);
+    border: 1px solid var(--btn-line);
+    border-radius: 5px;
+    padding: 5px 9px;
+    gap: 5px;
+    color: inherit;
+    &:enabled:hover {
+      background: var(--btn-hover);
+    }
+  }
+  .perf-list {
+    max-height: 65vh;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .perf-choice,
+  .perf-entry {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 9px 5px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: none;
+    text-align: left;
+    gap: 10px;
+    span {
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    img {
+      border-radius: 7px;
+    }
+  }
+  .perf-choice:hover:enabled {
+    background: var(--pressed);
+  }
+  h3 {
+    margin: 2px 0 5px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: right;
+    font-size: 12px;
+  }
+  th,
+  td {
+    padding: 6px;
+    border-bottom: 1px solid var(--line);
+    &:first-child {
+      text-align: left;
+    }
+  }
+  p {
+    color: var(--muted);
+    font-size: 12px;
+  }
+}
+@container (max-width:760px) {
+  .adb .device-performance .device-toolbar.perf-toolbar {
+    padding-inline: 5px;
+    gap: 3px;
+    button {
+      padding-inline: 5px;
+    }
+    .perf-target {
+      min-width: 96px;
+      max-width: 106px;
+    }
+  }
+  .adb .device-performance .performance-cores:has(> :nth-child(7)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .adb .device-performance .performance-cores:has(> :nth-child(5)) {
+    grid-column: 1/-1;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.perf-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ef5350;
+  margin-left: 4px;
+}
+.perf-axis {
+  font-size: 10px;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+  span:nth-child(2) {
+    font-weight: 600;
+    color: var(--text);
+  }
+}
+.perf-card svg {
+  height: 63px;
+  overflow: visible;
+}
+.perf-card small,
+.perf-stats,
+.perf-legends,
+.perf-axis,
+.perf-scope,
+.perf-indicators span,
+.perf-indicators small,
+.perf-dialog small,
+.adb .device-performance .perf-info {
+  color: color-mix(in srgb, var(--text) 28%, var(--muted));
+}
+.adb .device-performance .performance-cores:has(> :last-child:nth-child(2)) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+}

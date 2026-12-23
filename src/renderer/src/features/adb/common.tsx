@@ -15,11 +15,10 @@ import { FlatDialog } from '../../components/FlatDialog'
 
 export type ProcessLink = {
   page: '应用' | '日志' | '文件' | '性能'
-  row: ProcessRow
   user: string
   path?: string
   system?: boolean
-}
+} & ({ row: ProcessRow; pkg?: never } | { row?: never; pkg: string })
 export const Target = createContext<{
   serial: string
   active: boolean
@@ -126,7 +125,11 @@ export function useRead<K extends AdbAction>(action: K, arg = '', interval = 0, 
       clearTimeout(timer)
     }
   }, [serial, active, action, arg, revision, interval, paused])
-  return { ...state, data, reading, error: state.error || failure }
+  // A late write must not overwrite a more recent scan or a different target.
+  function updateData(change: (data: AdbResults[K]) => AdbResults[K]) {
+    setData((old) => (old && old === result ? { ...old, data: change(old.data) } : old))
+  }
+  return { ...state, data, reading, updateData, error: state.error || failure }
 }
 export function Status({
   state,

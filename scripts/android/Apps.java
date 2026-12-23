@@ -2,7 +2,10 @@ package dev.hitools.device;
 
 import android.app.usage.StorageStats;
 import android.app.usage.StorageStatsManager;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PermissionInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -74,6 +77,11 @@ public final class Apps {
                 String.class, int.class, UserHandle.class).invoke(system, "com.android.shell", 0, handle);
         prepareProcessName(context);
         PackageManager pm = context.getPackageManager();
+        if (filter.equals("@tools")) {
+            if (known.size() != 1) throw new IllegalArgumentException();
+            System.out.println("TOOLS " + tools(pm, handle, known.iterator().next()));
+            return;
+        }
         if (filter.equals("@features")) {
             if (known.size() > 8) throw new IllegalArgumentException();
             for (String id : known) {
@@ -138,6 +146,50 @@ public final class Apps {
                 if (file.getName().endsWith(".json") && !installed.contains(file.getName())) file.delete();
             }
         }
+    }
+
+    // Only requested on demand. Never load the target app's classes or start its components here.
+    private static JSONObject tools(PackageManager pm, UserHandle user, String id) throws Exception {
+        PackageInfo pkg = pm.getPackageInfo(id, PackageManager.GET_ACTIVITIES
+                | PackageManager.GET_PERMISSIONS | PackageManager.MATCH_DISABLED_COMPONENTS);
+        JSONArray permissions = new JSONArray();
+        JSONArray activities = new JSONArray();
+        if (pkg.requestedPermissions != null) {
+            for (int i = 0; i < pkg.requestedPermissions.length; i++) {
+                String name = pkg.requestedPermissions[i];
+                PermissionInfo info;
+                try {
+                    info = pm.getPermissionInfo(name, 0);
+                } catch (PackageManager.NameNotFoundException ignored) { continue; }
+                if ((info.protectionLevel & PermissionInfo.PROTECTION_MASK_BASE)
+                        != PermissionInfo.PROTECTION_DANGEROUS) continue;
+                boolean granted = pkg.requestedPermissionsFlags != null
+                        && (pkg.requestedPermissionsFlags[i] & PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0;
+                boolean fixed = pkg.applicationInfo.targetSdkVersion < 23;
+                // Some Android builds hide the policy flags from shell. pm still enforces them.
+                try {
+                    int flags = (Integer) PackageManager.class.getMethod("getPermissionFlags",
+                            String.class, String.class, UserHandle.class).invoke(pm, name, id, user);
+                    int mask = PackageManager.class.getField("FLAG_PERMISSION_SYSTEM_FIXED").getInt(null)
+                            | PackageManager.class.getField("FLAG_PERMISSION_POLICY_FIXED").getInt(null);
+                    fixed |= (flags & mask) != 0;
+                } catch (Exception ignored) {}
+                permissions.put(new JSONObject().put("name", name).put("label", info.loadLabel(pm).toString())
+                        .put("granted", granted).put("fixed", fixed));
+            }
+        }
+        if (pkg.activities != null) for (ActivityInfo item : pkg.activities) {
+            if (!item.exported) continue;
+            int state = pm.getComponentEnabledSetting(new ComponentName(id, item.name));
+            boolean enabled = pkg.applicationInfo.enabled && (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                    ? item.enabled : state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED);
+            boolean allowed = item.permission == null || pm.checkPermission(item.permission,
+                    "com.android.shell") == PackageManager.PERMISSION_GRANTED;
+            activities.put(new JSONObject().put("name", item.name).put("exported", true)
+                    .put("enabled", enabled).put("allowed", allowed).put("permission", item.permission));
+        }
+        return new JSONObject().put("id", pkg.packageName).put("permissions", permissions)
+                .put("activities", activities);
     }
 
     private static String resourceKey(Context context) {

@@ -26,7 +26,8 @@ import {
   Microchip,
   Monitor
 } from 'lucide-react'
-import { overviewGroups, type OverviewField } from '../../../../shared/adbOverview'
+import { overviewGroups, type OverviewField, type QuickSetting } from '../../../../shared/adbOverview'
+import { QuickSettings } from './QuickSettings'
 import { OverviewIcon } from './OverviewIcon'
 import { HistoryButton, type CaptureLibrary } from './CaptureHistory'
 import { Screen } from './Screen'
@@ -68,6 +69,19 @@ export function Overview({ busy, action, library }: OverviewControls) {
   const rooted = s.data?.adbUid === '0'
   const locked = busy || s.busy || s.reading
   const value = (key: OverviewField) => s.data?.[key] || '—'
+  function changeSetting(key: QuickSetting, next: string, label: string) {
+    if (!s.data || locked || recorder.recording) return
+    const version = s.sessionId + ':' + s.data.当前用户
+    void s.perform(async () => {
+      const actual = await bridge.run(s.serial, 'quickSetting', key, next, version)
+      s.updateData((data) => ({
+        ...data,
+        quick: { ...data.quick, [key]: actual },
+        ...(key === 'night' ? { 深色模式: actual === 'yes' ? '已开启' : '未开启' } : {})
+      }))
+      return label + '已更新'
+    })
+  }
   function copy(field?: OverviewField) {
     const content = field
       ? value(field)
@@ -133,6 +147,14 @@ export function Overview({ busy, action, library }: OverviewControls) {
         </FlatDialog>
       )}
       <div className="adb-scroll">
+        {s.data && (
+          <QuickSettings
+            settings={s.data.quick}
+            change={changeSetting}
+            locked={locked || recorder.recording}
+            user={s.data.当前用户}
+          />
+        )}
         <div className="adb-overview">
           {overviewGroups.map(({ title, keys }) => {
             const Icon = groupIcons[title]

@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import Grid from 'luna-data-grid/react'
 import Split, { LunaSplitPaneItem as Pane } from 'luna-split-pane/react'
 import ImageViewer from 'luna-image-viewer/react'
-import { Power, RefreshCw, Trash2, Unplug, Wifi } from 'lucide-react'
+import { Power, RefreshCw, Trash2, Unplug, Wifi, QrCode } from 'lucide-react'
 import type { Device, DeviceInfo } from '../../../../shared/adb'
-import { FlatDialog } from '../../components/FlatDialog'
+import { WirelessPairDialog } from './WirelessPairDialog'
 import { bridge, Filter, matches, reason, useAdbTheme } from './common'
 import 'luna-data-grid/css'
 import 'luna-split-pane/css'
@@ -169,95 +169,12 @@ function Preview({ device, revision }: { device?: Row; revision: number }) {
   return <ImageViewer image={image} />
 }
 
-function Pair({
-  initial,
-  close,
-  done
-}: {
-  initial: string
-  close: () => void
-  done: (host: string, response: string) => void
-}) {
-  const [host, setHost] = useState(initial)
-  const [port, setPort] = useState('')
-  const [code, setCode] = useState('')
-  const [busy, pending] = useState(false)
-  const [error, fail] = useState('')
-  const ready = host.trim() && port && code.length === 6 && !busy
-  async function pair() {
-    if (!ready) return
-    pending(true)
-    fail('')
-    try {
-      const reply = await bridge.run('', 'connect', host.trim() + ':' + port, code)
-      done(host.trim(), reply)
-    } catch (e) {
-      fail(reason(e))
-      setCode('')
-    } finally {
-      pending(false)
-    }
-  }
-  return (
-    <FlatDialog
-      title="配对设备"
-      width={400}
-      onCancel={() => {
-        if (!busy) close()
-      }}
-    >
-      <form
-        className="manager-pair"
-        onSubmit={(e) => {
-          e.preventDefault()
-          void pair()
-        }}
-      >
-        <div className="pair-address">
-          <label>
-            IP 地址
-            <input aria-label="配对 IP 地址" value={host} onChange={(e) => setHost(e.target.value)} />
-          </label>
-          <label>
-            配对端口
-            <input
-              aria-label="配对端口"
-              value={port}
-              inputMode="numeric"
-              maxLength={5}
-              onChange={(e) => setPort(e.target.value.replace(/\D/g, ''))}
-            />
-          </label>
-        </div>
-        <label>
-          配对码
-          <input
-            aria-label="配对码"
-            autoComplete="off"
-            type="password"
-            inputMode="numeric"
-            maxLength={6}
-            value={code}
-            onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
-          />
-        </label>
-        <p className={error ? 'error' : 'adb-tip'}>
-          {error || '请输入设备无线调试配对弹窗中的端口和六位配对码。'}
-        </p>
-        <button type="submit" disabled={!ready}>
-          {busy ? '正在配对…' : '配对'}
-        </button>
-      </form>
-    </FlatDialog>
-  )
-}
-
 export function DeviceManager() {
   const theme = useAdbTheme()
   const { rows, loading, refreshed, refresh, remove, error } = useDevices()
   const [host, setHost] = useState('')
   const [port, setPort] = useState('')
-  const [pair, show] = useState(false)
+  const [pair, showPair] = useState(false)
   const [query, filter] = useState('')
   const [selected, select] = useState('')
   const [busy, pending] = useState(false)
@@ -362,8 +279,9 @@ export function DeviceManager() {
               </button>
             </form>
             <i />
-            <button className="manager-text" type="button" disabled={busy} onClick={() => show(true)}>
-              配对
+            <button className="manager-text" type="button" disabled={busy} onClick={() => showPair(true)}>
+              <QrCode aria-hidden="true" />
+              无线配对
             </button>
             <i />
             <button
@@ -464,14 +382,15 @@ export function DeviceManager() {
             {status || (refreshed ? '已刷新' : '单击预览屏幕，双击在线设备切换到主窗口')}
           </div>
           {pair && (
-            <Pair
-              initial={host}
-              close={() => show(false)}
-              done={(ip) => {
-                setHost(ip)
-                setPort('')
-                show(false)
-                tell('配对成功，请使用无线调试页的连接端口连接')
+            <WirelessPairDialog
+              initialHost={host}
+              close={() => showPair(false)}
+              done={({ host, serial }, message) => {
+                showPair(false)
+                setHost(host)
+                setPort(serial?.startsWith(host + ':') ? serial.slice(host.length + 1) : '')
+                filter('')
+                tell(message)
                 refresh()
               }}
             />

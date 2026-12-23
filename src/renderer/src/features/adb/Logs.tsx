@@ -26,7 +26,7 @@ import { Menu, at, type Popup } from '../../components/widgets'
 const maxNum = 9091
 const trim = Math.round(maxNum / 10)
 const limit = maxNum + trim
-type LogRow = ReturnType<typeof logRow>
+type LogRow = ReturnType<typeof logRow> & { packageUser?: string }
 function packageName(row: LogRow) {
   return row.pkg || (row.pid ? 'pid-' + row.pid : '')
 }
@@ -47,12 +47,14 @@ export function Logs() {
   const [ended, end] = useState(false)
   const [rows, setRows] = useState<LogRow[]>([])
   const [pkg, setPkg] = useState('')
+  const [packageUser, setPackageUser] = useState<string>()
   const { link } = useContext(Target)
   const [pid, setPid] = useState('')
   useLayoutEffect(() => {
     if (!link) return
-    setPid(String(link.row.pid))
-    setPkg('')
+    setPid(link.row ? String(link.row.pid) : '')
+    setPkg(link.pkg || '')
+    setPackageUser(link.pkg ? link.user : undefined)
     setTag('')
     change('')
     setLevel('V')
@@ -67,25 +69,26 @@ export function Logs() {
     if (!s.active) menu(undefined)
     if (!s.active || paused) return
     // Keep the package seen at capture time. Never relabel older rows after PID reuse.
-    let owners: Map<string, string> | undefined
+    let owners: Map<string, Pick<LogRow, 'pkg' | 'packageUser'>> | undefined
     const firstId = nextId.current
     let endId: number | undefined
     let refreshTimer: number
     const loadOwners = async () => {
-      const items = await bridge
-        .run(s.serial, 'processes')
-        .then((result) => result.rows)
-        .catch(() => [])
+      const processes = await bridge.run(s.serial, 'processes').catch(() => undefined)
       if (endId !== undefined && owners) return
-      const snapshot = new Map<string, string>()
-      for (const row of items) snapshot.set(String(row.pid), row.pkg || row.name)
+      const snapshot = new Map<string, Pick<LogRow, 'pkg' | 'packageUser'>>()
+      for (const row of processes?.rows ?? [])
+        snapshot.set(String(row.pid), {
+          pkg: row.pkg || row.name,
+          packageUser: row.pkg ? processes?.user : undefined
+        })
       const until = endId ?? nextId.current
       if (!owners && until > firstId && snapshot.size) {
         // A pending first snapshot can finish after pause. Never label a later stream's PIDs.
         setRows((old) =>
           old.map((row) =>
             row.id >= firstId && row.id < until && snapshot.has(row.pid)
-              ? { ...row, pkg: snapshot.get(row.pid) }
+              ? { ...row, ...snapshot.get(row.pid) }
               : row
           )
         )
@@ -110,7 +113,9 @@ export function Logs() {
       const batch: LogRow[] = []
 
       for (const entry of buffer) {
-        const row = logRow(entry, nextId.current++, owners?.get(entry.pid))
+        const owner = owners?.get(entry.pid)
+        const row: LogRow = logRow(entry, nextId.current++, owner?.pkg)
+        row.packageUser = owner?.packageUser
         const stamp = entry.seconds + '.' + String(entry.nanos).padStart(9, '0')
         if (resuming && stamp === from && stamp !== since) continue
         const key = row.raw
@@ -180,9 +185,11 @@ export function Logs() {
           (!exactPid || r.pid === exactPid) &&
           matches(r.raw, filter) &&
           matches(r.tag, tag) &&
-          matches(packageName(r), pkg)
+          (packageUser !== undefined
+            ? r.pkg === pkg && r.packageUser === packageUser
+            : matches(packageName(r), pkg))
       ),
-    [rows, level, filter, tag, pkg, exactPid]
+    [rows, level, filter, tag, pkg, exactPid, packageUser]
   )
   useEffect(() => {
     const view = log.current
@@ -258,7 +265,14 @@ export function Logs() {
             </option>
           ))}
         </select>
-        <Filter value={pkg} set={setPkg} placeholder="包名" />
+        <Filter
+          value={pkg}
+          set={(q) => {
+            setPackageUser(undefined)
+            setPkg(q)
+          }}
+          placeholder="包名"
+        />
         <Filter value={pid} set={setPid} placeholder="PID" />
         <Filter value={tag} set={setTag} placeholder="标签" />
         <Filter value={filter} set={change} />
@@ -346,6 +360,7 @@ export function Logs() {
           tag,
           level,
           pkg,
+          packageUser,
           exactPid,
           exactPid || filter || tag || pkg || level !== 'V' ? visible[0]?.id : null
         ])}
