@@ -48,7 +48,7 @@ try {
       )
   })
 
-  await page.getByRole('navigation').getByRole('button', { name: 'ADB 管理' }).click()
+  await page.getByRole('navigation').getByRole('button', { name: '设备管理' }).click()
   await page.getByLabel('选择设备').selectOption(serial, { timeout: 10000 })
   const seconds = Number(process.env.CAST_SECONDS ?? 120)
   const cycles = real ? 1 : Number(process.env.CAST_CYCLES ?? 10)

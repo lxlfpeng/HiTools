@@ -18,7 +18,7 @@ try {
   })
   const page = await app.firstWindow()
   page.setDefaultTimeout(75000)
-  await page.getByRole('navigation').getByRole('button', { name: 'ADB 管理' }).click()
+  await page.getByRole('navigation').getByRole('button', { name: '设备管理' }).click()
   await page.getByLabel('选择设备').selectOption(serial)
   await page.getByRole('tab', { name: '应用', exact: true }).click()
   const panel = page.locator('.adb [role=tabpanel]:visible')

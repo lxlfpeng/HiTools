@@ -1,0 +1,623 @@
+.adb .device-capture {
+  .capture-view {
+    position: relative;
+  }
+  .inspect-widget-hover {
+    position: absolute;
+    box-sizing: border-box;
+    pointer-events: none;
+    border: 2px dashed #21e1ef;
+    box-shadow:
+      inset 0 0 0 1px #003d5699,
+      0 0 0 1px #003d5699;
+    background: #21e1ef18;
+  }
+  .inspect-measurements {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    span {
+      position: absolute;
+      top: 0;
+      left: 0;
+      white-space: nowrap;
+      padding: 0 5px;
+      border-radius: 4px;
+      font-size: 11px;
+      line-height: 19px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: white;
+      background: #c51b50;
+      box-shadow: 0 1px 3px #0004;
+    }
+    .measure-size {
+      color: #321800;
+      background: #ffa338;
+    }
+  }
+  .inspect-size {
+    flex: none;
+  }
+  @container (max-width: 760px) {
+    .device-toolbar:has(.inspect-size) {
+      gap: 3px;
+    }
+  }
+  .inspect-tree,
+  .inspect-detail,
+  .inspect-attrs {
+    height: 100%;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    font-size: 12px;
+    overflow: hidden;
+    color: var(--luna-color-text);
+  }
+  .inspect-tree,
+  .inspect-attrs {
+    border-left: 1px solid var(--luna-color-border);
+  }
+  .inspect-status,
+  .inspect-summary {
+    padding: 12px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .inspect-summary {
+    overflow: auto;
+    h3 {
+      font-size: 13px;
+      margin: 0 0 9px;
+    }
+    div {
+      display: flex;
+      gap: 8px;
+      justify-content: space-between;
+      align-items: baseline;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--grid);
+    }
+    span {
+      color: var(--hint);
+      flex: none;
+    }
+    strong {
+      font-weight: 500;
+      text-align: right;
+      user-select: text;
+    }
+    p {
+      color: var(--hint);
+      margin: 14px 0;
+    }
+  }
+  .inspect-search {
+    margin: 5px;
+    display: flex;
+    align-items: center;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--hint);
+    padding: 0 4px;
+    gap: 2px;
+    flex: none;
+    border-radius: 4px;
+    &:focus-within {
+      border-color: var(--underline);
+    }
+    input[type='search'] {
+      flex: 1;
+      height: 25px;
+      min-width: 0;
+      border: none;
+      background: none;
+      padding: 0 3px;
+    }
+    button {
+      width: 20px;
+      height: 21px;
+    }
+    span {
+      font-variant-numeric: tabular-nums;
+    }
+  }
+  .inspect-empty {
+    padding: 3px 9px 7px;
+    color: var(--hint);
+  }
+  .inspect-xml {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    scrollbar-width: thin;
+    padding-bottom: 4px;
+  }
+  .inspect-rows {
+    min-width: 100%;
+    width: max-content;
+  }
+  .inspect-row,
+  .inspect-close {
+    display: flex;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    height: 24px;
+    cursor: pointer;
+    white-space: pre;
+    padding-right: 9px;
+    &:hover {
+      background: var(--files-hover);
+    }
+    &.matched {
+      background: color-mix(in srgb, #efaa1a 17%, transparent);
+      box-shadow: inset 3px 0 #e4a027;
+    }
+    &[aria-selected='true'] {
+      background: var(--pressed);
+      color: var(--pressed-fg);
+    }
+    &:focus-visible {
+      outline: 1px solid var(--underline);
+      outline-offset: -1px;
+    }
+    > svg {
+      color: var(--hint);
+    }
+  }
+  .inspect-disclosure {
+    width: 14px;
+    height: 19px;
+    flex: none;
+    color: var(--hint);
+  }
+  .inspect-row[aria-expanded='true'] .inspect-disclosure svg,
+  .inspect-group[aria-expanded='true'] svg {
+    transform: rotate(90deg);
+  }
+  .inspect-id {
+    color: var(--accent-link);
+  }
+  .inspect-text {
+    color: var(--code-string);
+  }
+  .inspect-attribute {
+    color: var(--code-number);
+  }
+  .inspect-tag {
+    color: var(--code-key);
+  }
+  .xml-mode .inspect-rows {
+    font:
+      12px/22px ui-monospace,
+      monospace;
+    .inspect-row,
+    .inspect-close {
+      height: 22px;
+      gap: 0;
+    }
+    > div.inspect-tag {
+      padding-left: 6px;
+    }
+  }
+  .inspect-crumbs,
+  .inspect-path,
+  .inspect-detail-head,
+  .inspect-copy-all {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 31px;
+    padding: 0 8px;
+    gap: 4px;
+    border-top: 1px solid var(--luna-color-border);
+  }
+  .inspect-crumbs {
+    overflow: auto;
+    scrollbar-width: thin;
+    white-space: nowrap;
+    color: var(--hint);
+    gap: 1px;
+    > * {
+      flex: none;
+    }
+    button {
+      padding: 2px 4px;
+      border-radius: 3px;
+    }
+    [aria-current='true'] {
+      color: var(--accent-link);
+      font-weight: 600;
+    }
+  }
+  .inspect-search button,
+  .inspect-crumbs button,
+  .inspect-detail-head > button,
+  .inspect-copy-all,
+  .inspect-disclosure {
+    &:enabled:hover {
+      background: var(--files-hover);
+    }
+  }
+  .inspect-detail-head {
+    border: 0;
+    height: 34px;
+    gap: 8px;
+    > button {
+      width: 24px;
+      height: 24px;
+      flex: none;
+    }
+  }
+  .inspect-class {
+    min-width: 0;
+    flex: 1;
+    font-weight: 600;
+  }
+  .inspect-copy {
+    width: 100%;
+    min-width: 0;
+    flex: 1;
+    justify-content: space-between;
+    color: inherit;
+    text-align: left;
+    span {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    > svg {
+      flex: none;
+      opacity: 0.5;
+    }
+    &:hover {
+      color: var(--accent-link);
+      > svg {
+        opacity: 1;
+      }
+    }
+  }
+  .inspect-sections {
+    min-height: 0;
+    flex: 1;
+    overflow: auto;
+    scrollbar-width: thin;
+  }
+  .inspect-group {
+    display: flex;
+    justify-content: flex-start;
+    width: 100%;
+    font-weight: 600;
+    padding: 5px 7px;
+    background: var(--tone);
+    border-block: 1px solid var(--grid);
+    &:hover {
+      background: var(--files-hover);
+    }
+  }
+  .inspect-field {
+    display: grid;
+    grid-template-columns: 35% minmax(0, 1fr);
+    align-items: center;
+    gap: 6px;
+    padding: 5px 9px;
+    overflow-wrap: anywhere;
+    > span {
+      color: var(--hint);
+    }
+    .inspect-copy span {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      line-height: 1.45;
+      max-height: 8.7em;
+      overflow: auto;
+      scrollbar-width: thin;
+    }
+    &:hover {
+      background: var(--files-hover);
+    }
+  }
+  .inspect-style {
+    .style-value {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      gap: 4px;
+      font-variant-numeric: tabular-nums;
+      > span,
+      small {
+        color: var(--hint);
+      }
+      small {
+        flex: none;
+        font-size: 10px;
+        line-height: 16px;
+        padding: 0 3px;
+        background: var(--tone);
+        border-radius: 3px;
+      }
+      i {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border: 1px solid #8888;
+        vertical-align: -2px;
+        border-radius: 3px;
+        margin-right: 5px;
+      }
+      .inspect-copy {
+        padding: 0;
+        gap: 2px;
+        > svg {
+          display: none;
+        }
+        &[data-copied] {
+          color: var(--success);
+          > svg {
+            display: block;
+            opacity: 1;
+          }
+        }
+        &:hover {
+          text-decoration: underline;
+        }
+      }
+    }
+  }
+  .inspect-box {
+    display: grid;
+    grid-template-columns: 1fr minmax(76px, 45%) 1fr;
+    place-items: center;
+    padding: 8px 4px;
+    gap: 4px 0;
+    font-variant-numeric: tabular-nums;
+    color: var(--hint);
+    span:first-child,
+    span:last-child {
+      grid-column: 1/-1;
+    }
+    strong {
+      padding: 10px 0;
+      width: 100%;
+      text-align: center;
+      background: var(--pressed);
+      color: var(--pressed-fg);
+      border: 1px solid var(--underline);
+      border-radius: 3px;
+    }
+  }
+}
+
+.adb .device-capture {
+  .inspect-actions,
+  .inspect-tools,
+  .inspect-distances {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    button {
+      padding: 0 6px;
+      border-radius: 3px;
+      height: 24px;
+      flex: none;
+      &:enabled:hover {
+        background: var(--files-hover);
+      }
+      &[aria-pressed='true'] {
+        color: var(--pressed-fg);
+        background: var(--pressed);
+      }
+    }
+  }
+  .inspect-actions,
+  .inspect-tools {
+    border-top: 1px solid var(--luna-color-border);
+    flex: none;
+    min-height: 32px;
+    padding: 3px 5px;
+    overflow: auto;
+    scrollbar-width: thin;
+    white-space: nowrap;
+  }
+  .inspect-actions {
+    justify-content: space-between;
+    container-type: inline-size;
+    gap: 0;
+    button {
+      padding: 0 4px;
+    }
+    .inspect-copy-all {
+      border: 0;
+    }
+    @container (max-width:228px) {
+      button:nth-last-child(-n + 2) svg {
+        display: none;
+      }
+    }
+  }
+  .inspect-tools {
+    @container (max-width: 915px) {
+      .inspect-locked span {
+        display: none;
+      }
+    }
+    @container (max-width: 800px) {
+      .inspect-tool-name {
+        display: none;
+      }
+      button {
+        padding-inline: 4px;
+      }
+    }
+    font-variant-numeric: tabular-nums;
+    label,
+    select,
+    span:not(.spacer) {
+      flex: none;
+    }
+    label {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    select {
+      height: 23px;
+      font-size: 12px;
+      padding: 0 3px;
+    }
+    button i {
+      width: 13px;
+      height: 13px;
+      border-radius: 3px;
+      box-shadow: inset 0 0 0 1px #8886;
+    }
+    > button[aria-label='截图坐标'] {
+      color: var(--hint);
+    }
+    > span,
+    .inspect-distances {
+      color: var(--hint);
+    }
+    .inspect-distances {
+      gap: 12px;
+      padding-left: 6px;
+    }
+  }
+}
+.inspect-lens {
+  position: fixed;
+  pointer-events: none;
+  z-index: 90;
+  padding: 5px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 3px 16px #0003;
+  font-size: 12px;
+  text-align: center;
+  div {
+    width: 135px;
+    height: 135px;
+    position: relative;
+    overflow: hidden;
+    background: var(--surface);
+    &:after {
+      content: '';
+      position: absolute;
+      top: 63px;
+      left: 63px;
+      width: 9px;
+      height: 9px;
+      box-shadow:
+        0 0 0 1px white,
+        0 0 0 2px black;
+    }
+  }
+  canvas {
+    width: 100%;
+    height: 100%;
+    image-rendering: pixelated;
+  }
+  strong {
+    display: block;
+    padding-top: 4px;
+  }
+}
+.inspect-code {
+  select {
+    width: 100%;
+  }
+  pre {
+    font:
+      12px/1.65 ui-monospace,
+      monospace;
+    user-select: text;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 40vh;
+    overflow: auto;
+    padding: 12px;
+    color: var(--code-text);
+    background: var(--code-bg);
+    border: 1px solid var(--line);
+  }
+  div {
+    color: var(--hint);
+  }
+  p {
+    color: var(--warning);
+    margin: 6px 0 0;
+  }
+}
+.adb .inspect-convert {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin-bottom: 12px;
+  label {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+  svg {
+    margin-bottom: 6px;
+  }
+}
+
+.adb .device-capture .capture-view {
+  canvas[data-navigating] {
+    transition: none;
+  }
+  .inspect-navigator {
+    position: absolute;
+    bottom: 12px;
+    right: 12px;
+    z-index: 2;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    overflow: hidden;
+    background: #19202a;
+    box-shadow:
+      0 0 0 1px #ffffff85,
+      0 0 0 4px #16202deb,
+      0 4px 16px #0006;
+    opacity: 0.72;
+    transition: opacity 120ms;
+    touch-action: none;
+    cursor: crosshair;
+    &[hidden] {
+      display: none;
+    }
+    &:hover,
+    &:focus-visible,
+    &:active {
+      opacity: 1;
+    }
+    canvas {
+      display: block;
+      pointer-events: none;
+    }
+    .inspect-viewport {
+      position: absolute;
+      box-sizing: border-box;
+      border: 2px solid #48cfff;
+      box-shadow:
+        inset 0 0 0 1px #072b45b3,
+        0 0 0 1000px #040c1b99;
+      cursor: grab;
+    }
+    &:active,
+    &:active .inspect-viewport {
+      cursor: grabbing;
+    }
+  }
+}

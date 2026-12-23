@@ -2,7 +2,7 @@ import { useEffect, useState, type RefObject } from 'react'
 import { RefreshCw, X } from 'lucide-react'
 import { position, type CastCommand, type CastTools } from '../../../../../shared/screencast'
 import type { Sample } from '../../../../../shared/adb'
-import { parseHierarchy } from '../Inspector'
+import { parseHierarchy } from '../layoutTree'
 import { rates } from '../rates'
 
 const adb = window.desktop.adb

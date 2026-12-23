@@ -53,7 +53,7 @@ try {
         filePath: profile + '/saved.' + options.filters[0].extensions[0]
       })
     }, profile)
-  await page.getByRole('navigation').getByRole('button', { name: 'ADB 管理' }).click()
+  await page.getByRole('navigation').getByRole('button', { name: '设备管理' }).click()
   await page.getByLabel('选择设备').selectOption(serial, { timeout: 10000 })
   const open = page.getByRole('button', { name: '实时投屏' })
   assert.equal(await open.count(), 1, 'ADB 工具栏应提供实时投屏')

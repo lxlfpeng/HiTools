@@ -31,7 +31,7 @@ const shot = async (name) => {
   await page.screenshot({ path: 'release/adb-' + name + '.png', scale: 'css' })
 }
 try {
-  await page.getByRole('navigation').getByRole('button', { name: 'ADB 管理' }).click()
+  await page.getByRole('navigation').getByRole('button', { name: '设备管理' }).click()
   await page.getByLabel('选择设备').selectOption(serial)
   await scope.getByText('Android 版本', { exact: true }).waitFor()
   await scope.getByText('API 级别').locator('..').getByText(/^\d+$/).waitFor()
@@ -108,7 +108,7 @@ try {
   await screen.waitFor()
   await scope.locator('button[title="保存 XML"]:enabled').waitFor()
   await screen.click()
-  await scope.locator('.adb-attrs').getByText('bounds', { exact: true }).waitFor()
+  await scope.locator('.inspect-detail').getByText('组件范围', { exact: true }).waitFor()
   if ((await page.locator('.shell').getAttribute('data-theme')) === 'light')
     await page.getByTitle('切换到深色').click()
   await page.waitForTimeout(250)

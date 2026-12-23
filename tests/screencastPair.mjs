@@ -32,7 +32,7 @@ const app = await electron.launch({
 })
 try {
   const page = await app.firstWindow()
-  await page.getByRole('navigation').getByRole('button', { name: 'ADB 管理' }).click()
+  await page.getByRole('navigation').getByRole('button', { name: '设备管理' }).click()
   async function cast(serial) {
     await page.getByLabel('选择设备').selectOption(serial, { timeout: 10000 })
     const next = app.waitForEvent('window', { timeout: 10000 })

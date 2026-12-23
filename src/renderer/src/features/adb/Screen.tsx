@@ -5,7 +5,8 @@ import LunaImageViewer from 'luna-image-viewer/react'
 import type ImageViewer from 'luna-image-viewer'
 import 'luna-image-viewer/css'
 import { bridge, reason, useAdbTheme, useDevice } from './common'
-import { Inspector, type Hierarchy, parseHierarchy } from './Inspector'
+import { Inspector } from './Inspector'
+import { type Hierarchy, parseHierarchy } from './layoutTree'
 import './screen.scss'
 
 type Snapshot = {
@@ -13,6 +14,9 @@ type Snapshot = {
   size: number
   historyUrl?: string
   hierarchy?: Hierarchy
+  elapsed?: number
+  captured?: number
+  dpi?: number
 }
 
 function exportImage({ image }: Snapshot, viewer: ImageViewer | null) {
@@ -40,12 +44,18 @@ export function Screen({ layout = false }: { layout?: boolean }) {
   const theme = useAdbTheme()
   const [snapshot, setSnapshot] = useState<Snapshot>()
   const [reading, setReading] = useState(true)
+  const [timed, setTimed] = useState(false)
   const [error, fail] = useState('')
+  const automatic = useRef<Snapshot | undefined>(undefined)
   const viewer = useRef<ImageViewer | null>(null)
   useEffect(() => {
     let closed = false
+    const previous = automatic.current
+    automatic.current = undefined
+    setTimed(!!previous)
     setReading(true)
     fail('')
+    const start = performance.now()
     async function capture(retry = true): Promise<void> {
       const result = await bridge.run(serial, 'screenshot', layout ? 'layout' : 'history')
       if (closed) return
@@ -56,13 +66,14 @@ export function Screen({ layout = false }: { layout?: boolean }) {
       if (closed) return
       const raw = result.image.split(',')[1]
       const size = (raw.length * 3) / 4 - (raw.endsWith('==') ? 2 : raw.endsWith('=') ? 1 : 0)
-      // Replace the image and discard the old tree together, even if the new tree never arrives.
-      setSnapshot({ image, size, historyUrl: result.historyUrl })
+      // A timed refresh swaps the screenshot and tree together, without flashing a loading tree.
+      const frame = { image, size, historyUrl: result.historyUrl, dpi: result.display?.dpi }
+      if (!previous) setSnapshot(frame)
       if (!layout) return
       try {
         const xml = await bridge.run(serial, 'layout')
         if (closed) return
-        const hierarchy = parseHierarchy(xml)
+        const hierarchy = previous?.hierarchy?.xml === xml ? previous.hierarchy : parseHierarchy(xml)
         const display = result.display
         const rotation = hierarchy.root.getAttribute('rotation')
         const width = image.naturalWidth
@@ -81,9 +92,17 @@ export function Screen({ layout = false }: { layout?: boolean }) {
           if (retry) return capture(false)
           throw Error('屏幕方向或尺寸已变化，请在画面稳定后刷新。')
         }
-        setSnapshot({ image, size, hierarchy })
+        setSnapshot({
+          ...frame,
+          hierarchy,
+          elapsed: Math.round(performance.now() - start),
+          captured: Date.now()
+        })
       } catch (e) {
-        if (!closed) fail('截图已更新。' + reason(e))
+        if (!closed) {
+          if (previous) setSnapshot(frame)
+          fail('截图已更新。' + reason(e))
+        }
       }
     }
     void capture()
@@ -97,6 +116,21 @@ export function Screen({ layout = false }: { layout?: boolean }) {
       closed = true
     }
   }, [serial, layout, revision])
+  useEffect(() => {
+    if (!layout || !s.active) return
+    function key(e: KeyboardEvent) {
+      if (
+        e.key !== 'F5' ||
+        e.defaultPrevented ||
+        document.querySelector('dialog[open],[role=dialog],.flat-overlay')
+      )
+        return
+      e.preventDefault()
+      if (!reading && !s.busy && !e.repeat) s.refresh()
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [layout, reading, s])
   const locked = !snapshot || reading || s.busy
   const refresh = (
     <button title={layout ? '刷新布局' : '重新截图'} disabled={reading || s.busy} onClick={s.refresh}>
@@ -150,13 +184,22 @@ export function Screen({ layout = false }: { layout?: boolean }) {
   const treeOnly = layout && snapshot && !snapshot.hierarchy
   const captureMessage = treeOnly
     ? ''
-    : error || (reading ? (layout ? '正在读取布局…' : '正在截取屏幕…') : '')
+    : error || (reading && !timed ? (layout ? '正在读取布局…' : '正在截取屏幕…') : '')
   const message = s.error || s.message || captureMessage
   const hierarchy = snapshot?.hierarchy
   return (
     <div className="device-panel device-capture">
       {layout && snapshot ? (
         <Inspector
+          device={s}
+          reading={reading}
+          autoRefresh={() => {
+            automatic.current = snapshot
+            s.refresh()
+          }}
+          dpi={snapshot.dpi}
+          elapsed={snapshot.elapsed}
+          captured={snapshot.captured}
           image={snapshot.image}
           hierarchy={hierarchy}
           treeStatus={error || '正在读取组件树…'}

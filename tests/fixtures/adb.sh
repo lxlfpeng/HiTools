@@ -219,6 +219,8 @@ case "$1" in
         '"$3" ;;
       'rm -r '*|"rm '"*|'logcat -c') echo "$3" >> mutations ;;
       'dumpsys window displays '*) if [ -e display ]; then cat display; fi ;;
+      *'dev.hitools.device.Layout style '*)
+        if [ -f text-style ]; then cat text-style; else echo '{}'; fi ;;
       *'dev.hitools.device.Layout '*)
         delay_if_requested
         if [ -e rotated ]; then cat rotated; rm -f rotated; exit 0; fi

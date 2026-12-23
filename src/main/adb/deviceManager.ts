@@ -7,7 +7,7 @@ import { client, deviceAt, run } from './client.ts'
 
 export function createDeviceManager(owner: BrowserWindow) {
   const win = new BrowserWindow({
-    title: '设备管理器',
+    title: '设备连接',
     width: 960,
     height: 640,
     minWidth: 760,

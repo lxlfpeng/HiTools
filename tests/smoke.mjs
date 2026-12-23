@@ -315,9 +315,12 @@ try {
     buffer: Buffer.from('invalid')
   })
   await apk.getByRole('alert').filter({ hasText: '无法解析安装包' }).waitFor()
-  await again.getByRole('navigation').getByRole('button', { name: 'ADB 管理', exact: true }).click()
+  await again.getByRole('navigation').getByRole('button', { name: '设备管理', exact: true }).click()
   await again.getByRole('tab', { name: '概览', selected: true }).waitFor()
-  assert.equal(await again.locator('.adb [role=tab]').count(), 10)
+  assert.deepEqual(
+    await again.getByRole('tablist', { name: '设备管理', exact: true }).getByRole('tab').allTextContents(),
+    ['概览', '文件', '应用', '进程', '性能', '终端', '布局', '投屏', '日志']
+  )
   await again.getByTitle('设置', { exact: true }).click()
   await again.getByRole('switch', { name: '记录最近使用的工具' }).click()
   await again.keyboard.press('Escape')

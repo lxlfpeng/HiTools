@@ -65,7 +65,7 @@ async function setup(t, marker, seed) {
         globalThis.accept = () => resolve({ response: 0 })
       })
   }, profile)
-  await page.getByRole('navigation').getByRole('button', { name: 'ADB 管理' }).click()
+  await page.getByRole('navigation').getByRole('button', { name: '设备管理' }).click()
   const open = async (serial) => {
     await page.getByLabel('选择设备').selectOption(serial, { timeout: 10000 })
     const next = app.waitForEvent('window', { timeout: 10000 })

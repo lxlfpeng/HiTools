@@ -1,3 +1,4 @@
+@use './inspector';
 .adb .device-panel {
   position: relative;
   min-width: 0;
@@ -59,129 +60,35 @@
       &:active {
         cursor: grabbing;
       }
+      &:has(canvas) {
+        cursor: default;
+      }
+      &:has(canvas[data-pan-ready]) {
+        cursor: grab;
+      }
+      &:has(canvas[data-panning]) {
+        cursor: grabbing;
+      }
       canvas {
-        cursor: crosshair;
-      }
-    }
-  }
-  .inspect-tree,
-  .inspect-detail {
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    font-size: 12px;
-  }
-  .inspect-tree {
-    border-left: 1px solid var(--luna-color-border);
-    input.adb-filter {
-      margin: 4px;
-      height: 23px;
-      border-radius: 0;
-      flex: none;
-    }
-  }
-  .inspect-status {
-    padding: 12px;
-    line-height: 1.6;
-    overflow-wrap: anywhere;
-  }
-  .inspect-xml,
-  .inspect-results {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    > .luna-dom-viewer {
-      font-size: 12px;
-      min-width: max-content;
-    }
-  }
-  .inspect-results {
-    padding: 4px;
-    button {
-      padding: 4px;
-      display: block;
-      text-align: left;
-      white-space: nowrap;
-      min-width: 100%;
-      &:hover {
-        background: var(--files-hover);
-      }
-    }
-  }
-  .inspect-attrs {
-    position: relative;
-    height: 100%;
-    border-left: 1px solid var(--luna-color-border);
-  }
-  .inspect-path,
-  .inspect-class {
-    padding-inline: 8px;
-    flex: none;
-    display: flex;
-    height: 31px;
-    align-items: center;
-  }
-  .inspect-path {
-    border-top: 1px solid var(--luna-color-border);
-  }
-  .inspect-class {
-    border-bottom: 1px solid var(--luna-color-border);
-  }
-  .inspect-copy {
-    flex: 1;
-    min-width: 0;
-    width: 100%;
-    justify-content: space-between;
-    color: inherit;
-    span {
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    > svg {
-      flex: none;
-      opacity: 0.55;
-    }
-    &:hover {
-      color: var(--accent-link);
-    }
-  }
-  .inspect-box {
-    display: grid;
-    grid-template-columns: minmax(38px, 1fr) minmax(92px, 120px) minmax(38px, 1fr);
-    place-items: center;
-    justify-content: center;
-    padding: 10px 4px;
-    gap: 6px 0;
-    span:first-child,
-    span:last-child {
-      grid-column: 1/-1;
-    }
-    strong {
-      padding: 12px 0;
-      width: 100%;
-      text-align: center;
-      background: rgba(147, 196, 125, 0.55);
-    }
-  }
-  .adb-attrs {
-    flex: 1;
-    overflow: auto;
-    border-top: 1px solid var(--luna-color-border);
-    padding: 5px;
-    table {
-      table-layout: fixed;
-    }
-    td {
-      padding: 2px;
-      height: 23px;
-      border: 0;
-      &:first-child {
-        width: 42%;
-        color: #bd312b;
-        [data-theme='dark'] & {
-          color: #5cd5fb;
+        cursor: default;
+        &[data-tool='color'] {
+          cursor:
+            url('./cursors/pipette.svg') 4 27,
+            crosshair;
+        }
+        &[data-tool='zoom'] {
+          cursor:
+            url('./cursors/magnifier.svg') 11 11,
+            zoom-in;
+        }
+        &[data-tool='measure'] {
+          cursor:
+            url('./cursors/measure.svg') 9 9,
+            crosshair;
+        }
+        &[data-pan-ready],
+        &[data-panning] {
+          cursor: inherit;
         }
       }
     }

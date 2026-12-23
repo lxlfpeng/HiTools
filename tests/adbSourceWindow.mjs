@@ -32,7 +32,7 @@ async function open() {
   })
   const page = await app.firstWindow()
   page.setDefaultTimeout(5000)
-  await page.getByRole('navigation').getByRole('button', { name: 'ADB 管理', exact: true }).click()
+  await page.getByRole('navigation').getByRole('button', { name: '设备管理', exact: true }).click()
   await page.getByTitle('ADB 设置').click()
   return page
 }

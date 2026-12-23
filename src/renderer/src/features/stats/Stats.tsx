@@ -516,7 +516,7 @@ export default function Stats() {
           <p>本机保存识别特征和结果，不保留 APK 文件。</p>
           {!online && (
             <button className="stat-link" onClick={() => useApp.getState().go('adb')}>
-              前往 ADB 管理
+              前往设备管理
             </button>
           )}
         </section>

@@ -127,7 +127,7 @@ test('custom mode stays selected after executable removal', async (t) => {
 
 test('active test status follows polling failures and recovery while the dialog stays open', async (t) => {
   const { page, file, run, first } = await setup(t)
-  await page.getByRole('navigation').getByRole('button', { name: 'ADB 管理', exact: true }).click()
+  await page.getByRole('navigation').getByRole('button', { name: '设备管理', exact: true }).click()
   await page.getByTitle('ADB 设置').click()
   const dialog = page.getByRole('dialog')
   await dialog.getByText(/发现 1 台设备/).waitFor()

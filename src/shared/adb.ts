@@ -74,10 +74,22 @@ export interface Sample {
   foreground: string
   frames?: number
 }
+export interface NativeTextStyle {
+  type: string
+  pkg: string
+  id: string
+  text: string
+  bounds: string
+  px?: number
+  sp?: number
+  textColor?: string
+  backgroundColor?: string
+}
+
 export interface Capture {
   historyUrl?: string
   image: string
-  display?: { width?: number; height?: number; rotation?: number }
+  display?: { width?: number; height?: number; rotation?: number; dpi?: number }
 }
 export interface RecordSettings {
   size: number
@@ -200,6 +212,7 @@ export interface AdbResults {
   processes: { user: string; rows: ProcessRow[]; packageRevision: number }
   sample: Sample
   layout: string
+  textStyle: NativeTextStyle | null
   screenshot: Capture
   recordings: Recording[]
   captureHistory: CaptureItem[]

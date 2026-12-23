@@ -196,18 +196,19 @@ export const tools: Tool[] = [
     icon: Fingerprint,
     accent: 'purple',
     summary: '单个或批量生成 UUID、NanoID 等 7 种 ID',
-    keywords: 'uuid生成器 guid random v4 v1 cuid2 ulid snowflake 雪花算法 mongodb objectid 唯一标识符 shengcheng',
+    keywords:
+      'uuid生成器 guid random v4 v1 cuid2 ulid snowflake 雪花算法 mongodb objectid 唯一标识符 shengcheng',
     view: lazy(() => import('./features/ids/IdGenerator'))
   },
   {
     id: 'adb',
-    title: 'ADB 管理',
+    title: '设备管理',
     group: 'android',
     icon: Smartphone,
     accent: 'green',
     summary: '管理设备、应用与文件',
     keywords:
-      'android 安卓 安装 截图 apk 概览 进程 性能 终端 布局 屏幕 实时投屏 scrcpy 截屏 录屏 MP4 日志 logcat shell',
+      'adb管理 设备连接 无线调试 android 安卓 安装 截图 apk 概览 进程 性能 终端 布局 屏幕 实时投屏 scrcpy 截屏 录屏 MP4 日志 logcat shell',
     view: lazy(() => import('./features/adb/Adb'))
   },
   {

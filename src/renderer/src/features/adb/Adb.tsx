@@ -185,7 +185,7 @@ export default function Adb() {
           ))}
         </select>
         <button
-          title="设备管理器"
+          title="设备连接"
           disabled={busy}
           onClick={() => bridge.run('', 'openManager').catch((e) => setInfo(reason(e)))}
         >
@@ -208,7 +208,7 @@ export default function Adb() {
             <Unplug size={16} />
           </button>
         )}
-        <div role="tablist" aria-label="ADB 管理">
+        <div role="tablist" aria-label="设备管理">
           {(Object.keys(pages) as Page[]).map((name) => (
             <button
               role="tab"

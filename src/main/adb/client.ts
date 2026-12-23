@@ -7,7 +7,7 @@ import { posix } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { readPerformance } from './performance.ts'
 import { apkPaths, devices, displayGeometry, packageId, quote, remotePath } from './protocol.ts'
-import type { Package, StreamKind } from '../../shared/adb'
+import type { NativeTextStyle, Package, StreamKind } from '../../shared/adb'
 
 // Never invoke a host shell. Only fixed commands and quoted arguments cross into Android's shell.
 export function run(path: string, args: string[], timeout = 15000, input?: string, signal?: AbortSignal) {
@@ -262,6 +262,45 @@ export function client(
       .map((line) => ({ id: line.slice(8), system: sys.has(line), enabled: !off.has(line) }))
   }
 
+  async function textStyle(dex: string, route: string): Promise<NativeTextStyle | null> {
+    // Only numeric child indices cross the shell boundary. Never interpolate widget content.
+    if (!/^0(?:[.][0-9]{1,6}){0,128}$/.test(route)) throw Error('无效的组件路径')
+    const program = '/data/local/tmp/hitools-' + randomUUID() + '.dex'
+    try {
+      await text(['push', dex, program], 4000)
+      const raw = await shell(
+        `umask 077; trap 'rm -f ${program}' EXIT; chmod 444 ${program} && ` +
+          `CLASSPATH=${program}:/system/framework/uiautomator.jar app_process / dev.hitools.device.Layout style ${route} ` +
+          '"$(settings --user current get system font_scale 2>/dev/null)"',
+        4000
+      )
+      const data = JSON.parse(raw)
+      if (!data || !['type', 'pkg', 'id', 'text', 'bounds'].every((key) => typeof data[key] === 'string'))
+        return null
+      const size = (value: unknown) =>
+        typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+      const color = (value: unknown) =>
+        typeof value === 'string' && /^#[a-f0-9]{6}([a-f0-9]{2})?$/i.test(value)
+          ? value.toUpperCase()
+          : undefined
+      const { type, pkg, id, text: content, bounds } = data
+      return {
+        type,
+        pkg,
+        id,
+        text: content,
+        bounds,
+        px: size(data.px),
+        sp: size(data.sp),
+        textColor: color(data.textColor),
+        backgroundColor: color(data.backgroundColor)
+      }
+    } catch {
+      await shell(`rm -f ${program}`, 3000).catch(() => {})
+      return null
+    }
+  }
+
   async function layout(dex: string) {
     const base = '/data/local/tmp/hitools-' + randomUUID()
     const program = base + '.dex'
@@ -293,18 +332,26 @@ export function client(
     throw Error('未获取到组件树，请解锁设备并确认当前页面后重试。')
   }
 
-  const displaySize = () =>
+  const displaySize = (density = false) =>
     shell(
-      "dumpsys window displays | grep -E 'Display: mDisplayId=|cur=[0-9]+x|^[[:space:]]*mRotation='",
+      "dumpsys window displays | grep -E 'Display: mDisplayId=|cur=[0-9]+x|^[[:space:]]*mRotation='" +
+        (density ? '; wm density 2>/dev/null || true' : ''),
       2000
     )
-      .then(displayGeometry)
+      .then((dump) => {
+        const geometry = displayGeometry(dump)
+        const dpi = Number(
+          dump.match(/^Override density:\s*(\d+)\s*$/m)?.[1] ??
+            dump.match(/^Physical density:\s*(\d+)\s*$/m)?.[1]
+        )
+        return density && dpi > 0 ? { ...geometry, dpi } : geometry
+      })
       .catch(() => undefined)
 
   async function capture(checkDisplay = false) {
     const [png, display] = await Promise.all([
       bin(['exec-out', 'screencap', '-p']),
-      checkDisplay ? displaySize() : undefined
+      checkDisplay ? displaySize(true) : undefined
     ])
     if (!isPng(png)) throw Error('无法截取设备屏幕')
     return { image: 'data:image/png;base64,' + png.toString('base64'), display }
@@ -361,6 +408,7 @@ export function client(
     sample: () => readPerformance(shell),
     displaySize,
     layout,
+    textStyle,
     capture,
     preview,
     stream,

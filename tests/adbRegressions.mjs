@@ -122,6 +122,7 @@ beforeEach(async () => {
     'waitlog',
     'switch-install',
     'legacy-layout',
+    'text-style',
     'rotated',
     'display',
     'delay-action',
@@ -171,7 +172,7 @@ beforeEach(async () => {
     localStorage.removeItem('adb.layout.options')
   })
   await page.reload()
-  await nav('ADB 管理')
+  await nav('设备管理')
   await page.getByLabel('选择设备').selectOption('review')
 })
 after(async () => {
@@ -872,11 +873,12 @@ test(
 
 async function openManager() {
   const next = app.waitForEvent('window', { timeout: 6000 })
-  await page.getByRole('button', { name: '设备管理器' }).click()
+  await page.getByRole('button', { name: '设备连接' }).click()
   const manager = await next
   manager.setDefaultTimeout(6000)
   manager.on('pageerror', (err) => console.error(err.message))
   await manager.getByText('Review Phone', { exact: true }).first().waitFor()
+  assert.equal(await manager.title(), '设备连接')
   return manager
 }
 
@@ -969,7 +971,7 @@ test('device manager previews, filters and switches without tearing down the mai
     await page.getByLabel('选择设备').selectOption('192.168.0.2:5555')
     await usb.dblclick()
     await until(async () => (await page.getByLabel('选择设备').inputValue()) === 'review')
-    await page.getByRole('button', { name: '设备管理器' }).click()
+    await page.getByRole('button', { name: '设备连接' }).click()
     assert.equal(app.windows().length, 2)
   } finally {
     await mgr.close()
@@ -1059,7 +1061,7 @@ test('layout inspector shows the screenshot first and restores both dragged divi
   }
   checkWidths(await inspectorPanes())
   await page.reload()
-  await nav('ADB 管理')
+  await nav('设备管理')
   await page.getByLabel('选择设备').selectOption('review')
   checkWidths(await inspectorPanes())
 })
@@ -1071,6 +1073,735 @@ test('layout inspector keeps custom widths attached to their panels when upgradi
   )
   assert.deepEqual(panePercentages(await inspectorPanes()), [45, 30, 25])
   assert.equal(await panel.getByLabel('显示边框').isChecked(), false)
+})
+
+test('layout text style uses raw pixels, reports estimates and skips non-text selections', async () => {
+  await captureFixture()
+  await inspectorPanes()
+  await panel.getByRole('treeitem').filter({ hasText: 'FrameLayout' }).click()
+  assert.equal(await button('文字样式').count(), 0)
+  assert.doesNotMatch(await read('commands'), /Layout style /)
+  await panel.locator('canvas.luna-image-viewer-image').click()
+  await button('文字样式').waitFor({ timeout: 1500 })
+  await button('复制文字颜色').waitFor()
+  assert.equal(await button('复制文字颜色').getAttribute('title'), '#FFFFFF')
+  assert.equal(await button('复制背景颜色').getAttribute('title'), '#2564BC')
+  const size = parseFloat(await button('复制文字大小').getAttribute('title'))
+  assert.ok(size >= 18 && size <= 26)
+  assert.equal(await panel.locator('.inspect-style').getByText('估算', { exact: true }).count(), 3)
+  await button('文字样式').click()
+  await button('复制文字颜色').waitFor({ state: 'hidden' })
+  await button('文字样式').click()
+  await panel.getByRole('treeitem').filter({ hasText: 'Another' }).click()
+  await button('复制背景颜色').waitFor()
+  assert.equal(await button('复制背景颜色').getAttribute('title'), '#E3E7EA')
+  assert.equal(await button('复制文字颜色').count(), 0)
+  assert.equal(await button('复制文字大小').count(), 0)
+})
+
+test('layout text style matches the Android node, prefers native values and caches the selection', async () => {
+  const xml = await captureFixture()
+  await write(
+    'hierarchy.xml',
+    xml.replace('class="android.widget.Button"', 'index="3" class="android.widget.Button"')
+  )
+  await write(
+    'text-style',
+    JSON.stringify({
+      type: 'android.widget.Button',
+      id: 'dev.a:id/open',
+      pkg: '',
+      text: 'HiTools',
+      bounds: '[80,280][280,360]',
+      px: 32,
+      sp: 16,
+      textColor: '#FAFAFA',
+      backgroundColor: '#012345'
+    })
+  )
+  await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  await canvas.click()
+  await text('16 sp / 32 px').waitFor({ timeout: 1800 })
+  assert.equal(await button('复制文字颜色').getAttribute('title'), '#FAFAFA')
+  assert.equal(await button('复制背景颜色').getAttribute('title'), '#012345')
+  assert.equal(await panel.locator('.inspect-style').getByText('系统', { exact: true }).count(), 3)
+  await panel.getByRole('treeitem').filter({ hasText: 'FrameLayout' }).click()
+  await canvas.click()
+  await text('16 sp / 32 px').waitFor()
+  await delay(320)
+  assert.equal((await read('commands')).match(/Layout style 0[.]3 /g)?.length, 1)
+  await write(
+    'text-style',
+    JSON.stringify({
+      type: 'android.widget.Button',
+      id: 'dev.a:id/open',
+      pkg: '',
+      text: 'Other',
+      bounds: '[80,280][280,360]',
+      px: 100
+    })
+  )
+  await button('刷新布局').click()
+  await until(async () => (await read('commands')).match(/Layout style /g)?.length === 2)
+  await until(
+    async () => (await panel.locator('.inspect-style').getByText('估算', { exact: true }).count()) === 3
+  )
+  assert.equal(await button('复制背景颜色').getAttribute('title'), '#2564BC')
+})
+
+test('layout text style skips password fields and rejects nonnumeric device paths', async () => {
+  const xml = await captureFixture()
+  await write('hierarchy.xml', xml.replace('text="HiTools"', 'text="HiTools" index="0" password="true"'))
+  await inspectorPanes()
+  await panel.locator('canvas.luna-image-viewer-image').click()
+  await text('200 × 80').waitFor()
+  assert.equal(await button('文字样式').count(), 0)
+  await assert.rejects(run('review', 'textStyle', '0.not-an-index'), /无效的组件路径/)
+  assert.doesNotMatch(await read('commands'), /Layout style /)
+})
+
+test('layout color samples and magnifier read the original screenshot under a selected widget', async () => {
+  await captureFixture()
+  await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  await canvas.click()
+  await text('200 × 80').waitFor()
+  await button('取色器').click()
+  await canvas.click({ position: { x: 100, y: 260 } })
+  await until(async () => (await panel.getByTitle('复制 HEX').innerText()) === '#2564BC')
+  await text('rgb(37, 100, 188)').waitFor()
+  await button('放大镜').click()
+  await canvas.hover()
+  await page.getByLabel('像素放大镜').waitFor()
+  await button('向右旋转').click()
+  await page.waitForTimeout(400)
+  await canvas.hover()
+  await until(async () => /X 1(79|80).*Y 3(19|20)/.test(await panel.getByLabel('截图坐标').innerText()))
+  assert.equal((await read('commands')).match(/exec-out screencap/g)?.length, 1)
+})
+
+test('layout navigator jumps and drags the visible area without changing selection or capturing again', async () => {
+  await captureFixture(720)
+  const [pane] = await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  const nav = panel.getByRole('button', { name: '截图缩略图导航' })
+  const frame = nav.locator('.inspect-viewport')
+  await panel.getByRole('treeitem').filter({ hasText: 'HiTools' }).click()
+  assert.equal(await nav.count(), 0)
+  await panel.getByTitle('实际大小').click()
+  await nav.waitFor({ timeout: 1800 })
+  await page.waitForTimeout(400)
+  const bounds = await nav.boundingBox()
+  assert.ok(bounds.x > pane.x + pane.width / 2 && bounds.y > pane.y + pane.height / 2)
+  const thumb = nav.locator('canvas')
+  const map = await thumb.boundingBox()
+  const before = await frame.boundingBox()
+  assert.ok(Math.abs(before.width / map.width - pane.width / 720) < 0.02)
+  await page.mouse.click(map.x + map.width - 3, map.y + map.height / 2)
+  await until(async () => {
+    const r = await canvas.boundingBox()
+    return Math.abs(r.x + r.width - pane.x - pane.width) < 2
+  })
+  await page.keyboard.press('ArrowLeft')
+  await until(async () => (await canvas.boundingBox()).x > pane.x + pane.width - 720 + 50)
+  await page.keyboard.press('Enter')
+  await until(async () => Math.abs((await canvas.boundingBox()).x + 360 - pane.x - pane.width / 2) < 2)
+  await page.waitForTimeout(350)
+  const visible = await frame.boundingBox()
+  const from = visible.x + visible.width / 2
+  const y = visible.y + visible.height / 2
+  await page.mouse.move(from, y)
+  await page.mouse.down()
+  await page.mouse.move(map.x - 16, y, { steps: 5 })
+  await page.mouse.up()
+  await until(async () => Math.abs((await canvas.boundingBox()).x - pane.x) < 2)
+  await text('200 × 80').waitFor()
+  await button('放大').click()
+  await page.waitForTimeout(400)
+  const zoomed = await canvas.boundingBox()
+  assert.ok(Math.abs(zoomed.x + zoomed.width / 2 - pane.x - 360) < 2)
+  await button('重置').click()
+  await nav.waitFor({ state: 'hidden' })
+  assert.equal((await read('commands')).match(/exec-out screencap/g)?.length, 1)
+})
+
+test('layout navigator follows rotation, space panning and pane resize', async () => {
+  await captureFixture()
+  const [pane, tree] = await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  const nav = panel.getByRole('button', { name: '截图缩略图导航' })
+  await button('向右旋转').click()
+  await nav.waitFor({ timeout: 1800 })
+  await page.waitForTimeout(420)
+  const map = await nav.locator('canvas').boundingBox()
+  assert.ok(Math.abs(map.width / map.height - 640 / 360) < 0.04)
+  const frame = nav.locator('.inspect-viewport')
+  const before = await frame.boundingBox()
+  await canvas.hover()
+  await page.keyboard.down('Space')
+  await page.mouse.down()
+  await page.mouse.move(pane.x + pane.width / 2 + 45, pane.y + pane.height / 2, { steps: 4 })
+  await page.mouse.up()
+  await page.keyboard.up('Space')
+  await until(async () => (await frame.boundingBox()).x < before.x - 4)
+  await page.mouse.click(map.x + 2, map.y + map.height / 2)
+  await until(async () => Math.abs((await canvas.boundingBox()).x - pane.x) < 2)
+  await page.mouse.move(tree.x, tree.y + 80)
+  await page.mouse.down()
+  await page.mouse.move(tree.x + 35, tree.y + 80, { steps: 4 })
+  await page.mouse.up()
+  await nav.waitFor({ state: 'hidden' })
+})
+
+test('layout cursors distinguish tools, keep their hotspots on click and restore after panning', async () => {
+  await captureFixture()
+  await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  const cursor = () => canvas.evaluate((el) => getComputedStyle(el).cursor)
+  const icons = new Set()
+  for (const [tool, x, y] of [[null], ['取色器', 4, 27], ['放大镜', 11, 11], ['测量间距', 9, 9]]) {
+    if (tool) await button(tool).click()
+    await canvas.hover()
+    const normal = await cursor()
+    if (!tool) assert.equal(normal, 'default')
+    else {
+      const icon = await canvas.evaluate(async (el) => {
+        const url = getComputedStyle(el).cursor.match(/^url\("(.+?)"\)/)?.[1]
+        if (!url) return null
+        const img = new Image()
+        img.src = url
+        await img.decode()
+        return { url, width: img.naturalWidth, height: img.naturalHeight }
+      })
+      assert.ok(icon && icon.width > x && icon.height > y)
+      assert.ok(normal.includes(') ' + x + ' ' + y + ','))
+      icons.add(icon.url)
+    }
+    const box = await canvas.boundingBox()
+    await page.keyboard.down('Space')
+    assert.equal(await cursor(), 'grab')
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2 + 12, box.y + box.height / 2 + 8, { steps: 3 })
+    assert.equal(await cursor(), 'grabbing')
+    await page.mouse.up()
+    await page.keyboard.up('Space')
+    assert.equal(await cursor(), normal)
+    assert.ok((await canvas.boundingBox()).x > box.x + 8)
+    assert.equal(await panel.locator('.inspect-locked').count(), 0)
+    assert.equal(await panel.getByLabel('测量标注').count(), 0)
+  }
+  assert.equal(icons.size, 3)
+  const measure = await cursor()
+  const pane = await panel.locator('.capture-view').boundingBox()
+  await canvas.hover()
+  await page.keyboard.down('Space')
+  await page.mouse.down()
+  await page.keyboard.up('Space')
+  await page.mouse.move(pane.x + pane.width + 25, pane.y + pane.height / 2, { steps: 5 })
+  await page.mouse.up()
+  assert.equal(await cursor(), measure)
+  await page.keyboard.press('Escape')
+  assert.equal(await cursor(), 'default')
+})
+
+test('layout ordinary selection commits the hovered widget on press even if the pointer moves away', async () => {
+  const xml = await captureFixture()
+  await write(
+    'hierarchy.xml',
+    xml.replace(
+      'bounds="[80,280][280,360]"/>',
+      'bounds="[80,280][280,360]"><node class="Label" text="Inner" bounds="[140,300][220,340]"/></node>'
+    )
+  )
+  await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  const box = await canvas.boundingBox()
+  await canvas.click({ position: { x: 10, y: 10 } })
+  const hover = panel.getByLabel('待选组件')
+  const x = Math.round(box.x + (box.width * 217) / 360)
+  const y = Math.round(box.y + box.height / 2)
+  await page.mouse.move(x, y)
+  await hover.waitFor({ timeout: 1500 })
+  assert.ok(Math.abs((await hover.boundingBox()).width - (box.width * 80) / 360) < 2)
+  assert.equal(await panel.locator('.inspect-class').innerText(), 'android.widget.TextView')
+  await page.mouse.down()
+  await text('80 × 40').waitFor({ timeout: 1000 })
+  await page.mouse.move(x + 30, y)
+  await page.mouse.up()
+  await text('80 × 40').waitFor()
+  assert.equal(await panel.locator('.inspect-class').innerText(), 'Label')
+  assert.deepEqual(await canvas.boundingBox(), box)
+  await button('取色器').click()
+  await canvas.hover()
+  assert.equal(await hover.count(), 0)
+})
+
+test('layout selects a scaled phone control even when the pointer moves within it before release', async () => {
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1440
+    canvas.height = 3120
+    return canvas.toDataURL().split(',')[1]
+  })
+  await write('screen.png', Buffer.from(png, 'base64'))
+  await write(
+    'hierarchy.xml',
+    '<hierarchy><node class="FrameLayout" bounds="[0,0][1440,3120]"><node class="ImageView" bounds="[191,196][1248,1211]"/><node class="TextView" bounds="[98,1452][1342,1634]"/></node></hierarchy>'
+  )
+  await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  const box = await canvas.boundingBox()
+  const x = box.x + box.width / 2
+  await page.mouse.click(x, box.y + (box.height * 700) / 3120)
+  await text('1057 × 1015').waitFor()
+  const y = box.y + (box.height * 1543) / 3120
+  await page.mouse.move(x, y)
+  await panel.getByLabel('待选组件').waitFor()
+  await page.mouse.down()
+  await page.mouse.move(x + 11, y, { steps: 4 })
+  await page.mouse.up()
+  assert.equal(await panel.locator('.inspect-class').innerText(), 'TextView')
+  assert.deepEqual(await canvas.boundingBox(), box)
+})
+
+test('layout measurement never pans or cancels the pressed target on unmodified left drag', async () => {
+  await captureFixture()
+  await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  const box = await canvas.boundingBox()
+  await canvas.click()
+  await button('测量间距').click()
+  // Press just inside the TextView and release on the surrounding FrameLayout.
+  const x = Math.round(box.x + (box.width * 96) / 360)
+  const y = Math.round(box.y + (box.height * 20) / 640)
+  for (const back of [false, true]) {
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 17, y, { steps: 4 })
+    assert.deepEqual(await canvas.boundingBox(), box)
+    if (back) await page.mouse.move(x, y)
+    await page.mouse.up()
+    assert.deepEqual(await canvas.boundingBox(), box)
+    await text('垂直 242 px').waitFor()
+    await canvas.click()
+    assert.match(await panel.getByLabel('间距测量结果').innerText(), /请选择第二个组件/)
+  }
+  await page.mouse.move(x, y)
+  await page.keyboard.down('Space')
+  await page.mouse.down()
+  await page.mouse.move(x + 9, y)
+  await page.mouse.up()
+  await page.keyboard.up('Space')
+  assert.ok(Math.abs((await canvas.boundingBox()).x - box.x - 9) < 1)
+  assert.match(await panel.getByLabel('间距测量结果').innerText(), /请选择第二个组件/)
+})
+
+test('layout measurement hover previews the candidate without changing the confirmed result', async () => {
+  await captureFixture()
+  await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  const hover = panel.getByLabel('测量候选组件')
+  const box = await canvas.boundingBox()
+  await button('测量间距').click()
+  await canvas.hover()
+  await hover.waitFor({ timeout: 1500 })
+  assert.ok(Math.abs((await hover.boundingBox()).width - (box.width * 200) / 360) < 2)
+  await canvas.click()
+  await canvas.hover({ position: { x: 10, y: 10 } })
+  await hover.waitFor()
+  const candidate = await hover.boundingBox()
+  assert.ok(Math.abs(candidate.width - (box.width * 100) / 360) < 2)
+  assert.ok(Math.abs(candidate.height - (box.height * 38) / 640) < 2)
+  assert.match(await panel.getByLabel('间距测量结果').innerText(), /请选择第二个组件/)
+  await page.mouse.click(box.x + 10, box.y + 10)
+  await text('垂直 242 px').waitFor()
+  await canvas.hover({ position: { x: 120, y: 100 } })
+  await hover.waitFor()
+  assert.ok(Math.abs((await hover.boundingBox()).width - box.width) < 2)
+  await text('垂直 242 px').waitFor()
+  await page.mouse.move(0, 0)
+  await hover.waitFor({ state: 'hidden' })
+  await page.keyboard.press('Escape')
+  await hover.waitFor({ state: 'detached' })
+})
+
+test('layout measurement hover tracks a zoom or rotation finishing under the pointer', async () => {
+  await captureFixture()
+  await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  const hover = panel.getByLabel('测量候选组件')
+  const box = await canvas.boundingBox()
+  await button('测量间距').click()
+  for (const action of ['放大', '向右旋转']) {
+    await button(action).click()
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.waitForTimeout(400)
+    const image = await canvas.boundingBox()
+    const outline = await hover.boundingBox()
+    const rotated = action === '向右旋转'
+    assert.ok(outline)
+    assert.ok(Math.abs(outline.width - image.width * (rotated ? 80 / 640 : 200 / 360)) < 2)
+    assert.ok(Math.abs(outline.height - image.height * (rotated ? 200 / 360 : 80 / 640)) < 2)
+  }
+})
+
+test('layout measurement labels follow the anchor and lines through zoom and rotation', async () => {
+  await captureFixture()
+  await write('display', 'Physical density: 320')
+  await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  const labels = panel.getByLabel('测量标注')
+  await canvas.click()
+  await button('测量间距').click()
+  const size = labels.getByText('200 × 80 px', { exact: true })
+  await size.waitFor({ timeout: 2500 })
+  const box = await canvas.boundingBox()
+  const tag = await size.boundingBox()
+  assert.ok(Math.abs(tag.x + tag.width / 2 - box.x - box.width / 2) < 2)
+  assert.ok(Math.abs(tag.y + tag.height + 4 - box.y - (box.height * 280) / 640) < 2)
+  await panel.getByRole('treeitem').filter({ hasText: 'Another' }).click()
+  assert.deepEqual((await labels.locator('span').allTextContents()).sort(), ['200 × 80 px', '242 px'])
+  await panel.getByRole('treeitem').filter({ hasText: 'FrameLayout' }).click()
+  await panel.getByLabel('长度单位').selectOption('dp')
+  const checkLabels = async () => {
+    const items = labels.locator('span')
+    assert.deepEqual((await items.allTextContents()).sort(), [
+      '100 × 40 dp',
+      '140 dp',
+      '140 dp',
+      '40 dp',
+      '40 dp'
+    ])
+    assert.equal(await labels.locator('span:visible').count(), 5)
+    const rects = await items.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()))
+    for (const [i, a] of rects.entries()) {
+      assert.equal(a.height, tag.height)
+      for (const b of rects.slice(i + 1)) {
+        assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)
+      }
+    }
+  }
+  await checkLabels()
+  await button('向右旋转').click()
+  await page.waitForTimeout(400)
+  await checkLabels()
+  const rotated = await canvas.boundingBox()
+  const rotatedSize = await labels.getByText('100 × 40 dp').boundingBox()
+  assert.ok(Math.abs(rotatedSize.y + rotatedSize.height + 4 - rotated.y - (rotated.height * 80) / 360) < 2)
+  await button('放大').click()
+  await page.waitForTimeout(400)
+  await checkLabels()
+  await page.keyboard.press('Escape')
+  await labels.waitFor({ state: 'detached' })
+})
+
+test('layout uses override density for dimensions and measures component edges in both units', async () => {
+  const xml = await captureFixture()
+  await write(
+    'display',
+    'Display: mDisplayId=0\n cur=360x640\n mRotation=0\nPhysical density: 480\nOverride density: 320\n'
+  )
+  await write('hierarchy.xml', xml.replace('[0,0][100,38]', '[0,0][60,38]'))
+  await inspectorPanes()
+  await panel.locator('canvas.luna-image-viewer-image').click()
+  await button('测量间距').click()
+  await panel.getByRole('treeitem').filter({ hasText: 'Another' }).click()
+  await text('水平 20 px').waitFor()
+  await text('垂直 242 px').waitFor()
+  await panel.getByLabel('测量标注').getByText('20 px', { exact: true }).waitFor()
+  await panel.getByLabel('长度单位').selectOption('dp')
+  await text('水平 10 dp').waitFor()
+  await text('垂直 121 dp').waitFor()
+  await text('30 × 19 dp').waitFor()
+  await button('生成定位代码').click()
+  await page.keyboard.press('Escape')
+  await dialog().waitFor({ state: 'hidden' })
+  await text('水平 10 dp').waitFor()
+  await panel.getByRole('treeitem').filter({ hasText: 'FrameLayout' }).click()
+  await text('左 40 dp').waitFor()
+  await text('下 140 dp').waitFor()
+  await page.keyboard.press('Escape')
+  await panel.getByLabel('间距测量结果').waitFor({ state: 'hidden' })
+})
+
+test('layout converts custom lengths in either direction at current density', async () => {
+  await captureFixture()
+  await write('display', 'Physical density: 480')
+  await inspectorPanes()
+  await button('换算 px 和 dp').click()
+  await dialog().getByLabel('像素 px').fill('90')
+  assert.equal(await dialog().getByLabel('密度无关像素 dp').inputValue(), '30')
+  await dialog().getByLabel('密度无关像素 dp').fill('12.5')
+  assert.equal(await dialog().getByLabel('像素 px').inputValue(), '37.5')
+  await page.keyboard.press('Escape')
+})
+
+test('layout locator code distinguishes repeated IDs and escapes text literals', async () => {
+  const xml = await captureFixture()
+  await write(
+    'hierarchy.xml',
+    xml
+      .replace('dev.a:id/title', 'dev.a:id/open')
+      .replace('TextView', 'Button')
+      .replace('HiTools', 'Hi&quot;Tools')
+  )
+  await inspectorPanes()
+  await panel.locator('canvas.luna-image-viewer-image').click()
+  assert.ok(await panel.getByLabel('长度单位').locator('option[value=dp]').isDisabled())
+  await button('生成定位代码').click()
+  const code = dialog().locator('pre')
+  assert.match(await code.innerText(), /driver\.find_element\(AppiumBy\./)
+  assert.match(await code.innerText(), /Hi/)
+  await dialog().getByLabel('自动化框架').selectOption('java')
+  assert.match(await code.innerText(), /new UiSelector\(\).*text\("Hi\\"Tools"\)/)
+  await dialog().getByLabel('自动化框架').selectOption('u2')
+  assert.match(await code.innerText(), /text="Hi\\"Tools"/)
+  await page.keyboard.press('Escape')
+  await saveToOutput()
+  await button('保存组件截图').click()
+  await until(async () => (await readdir(dir)).includes('output'))
+  const png = await readFile(file('output'))
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [200, 80])
+})
+
+test('layout auto refresh is opt-in, never overlaps a pending capture and pauses on inactive tabs', async () => {
+  const xml = await captureFixture()
+  await inspectorPanes()
+  const auto = panel.getByLabel('自动刷新间隔')
+  assert.equal(await auto.inputValue(), '0')
+  const count = async () => (await read('commands')).match(/exec-out screencap/g)?.length
+  await write('hierarchy.xml', xml.replace('HiTools', 'Updated'))
+  await hold(() => auto.selectOption('2'))
+  try {
+    await delay(2250)
+    assert.equal(await count(), 2)
+  } finally {
+    await release()
+  }
+  await panel.getByRole('treeitem').filter({ hasText: 'Updated' }).waitFor()
+  await tab('进程')
+  await delay(2250)
+  assert.equal(await count(), 2)
+  await tab('布局')
+  await until(async () => (await count()) === 3)
+  await auto.selectOption('0')
+  await delay(2250)
+  assert.equal(await count(), 3)
+})
+
+test('layout compact and XML trees share the selected widget, grouped labels and expansion', async () => {
+  await captureFixture()
+  await inspectorPanes()
+  await text('组件总数').waitFor()
+  const row = panel.getByRole('treeitem').filter({ hasText: 'HiTools' })
+  assert.doesNotMatch(await row.innerText(), /android.widget/)
+  await row.click()
+  const detail = panel.locator('.inspect-detail')
+  for (const label of ['基本信息', '资源 ID', '位置与尺寸', '中心坐标', '交互状态', '可点击', '定位信息'])
+    await detail.getByText(label, { exact: true }).waitFor()
+  await detail.getByText('交互状态').click()
+  assert.equal(await detail.getByText('可点击').isVisible(), false)
+  await detail.getByText('交互状态').click()
+  await button('显示英文属性名').click()
+  await detail.getByText('clickable', { exact: true }).waitFor()
+  await panel.getByLabel('组件树模式').selectOption('xml')
+  assert.match(await row.textContent(), /<node.*android.widget.Button/)
+  assert.equal(await row.getAttribute('aria-selected'), 'true')
+  await button('全部折叠').click()
+  assert.equal(await row.count(), 0)
+  await button('全部展开').click()
+  await row.waitFor()
+  await page.reload()
+  await nav('设备管理')
+  await page.getByLabel('选择设备').selectOption('review')
+  await inspectorPanes()
+  assert.equal(await panel.getByLabel('组件树模式').inputValue(), 'xml')
+})
+
+test('layout search filters attributes, highlights matches in place and cycles without clearing the query', async () => {
+  await captureFixture()
+  await inspectorPanes()
+  const input = panel.getByPlaceholder('搜索组件或属性')
+  await page.keyboard.press('Control+f')
+  assert.ok(await input.evaluate((e) => document.activeElement === e))
+  await input.fill('id:dev.a')
+  await text('1/2').waitFor()
+  assert.equal(await panel.getByRole('treeitem').filter({ hasText: 'FrameLayout' }).count(), 1)
+  await button('全部折叠').click()
+  assert.equal(await panel.getByRole('treeitem').count(), 1)
+  await input.press('Enter')
+  await text('2/2').waitFor()
+  await text('100 × 38').waitFor()
+  await input.press('Shift+Enter')
+  await text('200 × 80').waitFor()
+  await button('上一个匹配项').click()
+  await text('100 × 38').waitFor()
+  assert.equal(await input.inputValue(), 'id:dev.a')
+  for (const query of ['clickable:true', 'class:button', 'text:hitools', 'dev.a:id/open']) {
+    await input.fill(query)
+    await text('1/1').waitFor()
+    await text('200 × 80').waitFor()
+  }
+  await input.fill('text:Button')
+  await text('没有匹配的组件').waitFor()
+  await input.press('Escape')
+  assert.equal(await input.inputValue(), '')
+})
+
+test('layout context menus select overlapping layers and export an unmarked widget crop', async () => {
+  await captureFixture()
+  await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  await canvas.click({ button: 'right' })
+  await moreItem('选择重叠组件').click()
+  await page.getByRole('menuitemradio', { name: /FrameLayout/ }).click()
+  await text('360 × 640').waitFor()
+  const row = panel.getByRole('treeitem').filter({ hasText: 'HiTools' })
+  await row.click({ button: 'right' })
+  assert.ok(await moreItem('复制内容描述').isDisabled())
+  await saveToOutput()
+  await moreItem('保存组件截图').click()
+  await until(async () => (await readdir(dir)).includes('output'))
+  const png = await readFile(file('output'))
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [200, 80])
+  assert.deepEqual(
+    await page.evaluate(async (src) => {
+      const img = new Image()
+      img.src = 'data:image/png;base64,' + src
+      await img.decode()
+      const ctx = document.createElement('canvas').getContext('2d')
+      ctx.drawImage(img, 0, 0)
+      return [...ctx.getImageData(0, 0, 1, 1).data]
+    }, png.toString('base64')),
+    [37, 100, 188, 255]
+  )
+  await panel.locator('.inspect-crumbs').getByText('FrameLayout').click()
+  await text('360 × 640').waitFor()
+})
+
+test('layout context copies original values and device coordinates without sending input', async () => {
+  await captureFixture()
+  await inspectorPanes()
+  const row = panel.getByRole('treeitem').filter({ hasText: 'HiTools' })
+  await app.evaluate(({ clipboard, BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    globalThis.restoreLayoutCopy = [clipboard.writeText, win.isFocused]
+    win.isFocused = () => true
+    clipboard.writeText = (value) => {
+      globalThis.layoutCopy = value
+    }
+  })
+  try {
+    const copied = () => app.evaluate(() => globalThis.layoutCopy)
+    for (const [title, value] of [
+      ['复制资源 ID', 'dev.a:id/open'],
+      ['复制 XPath', '//*[@resource-id="dev.a:id/open"]'],
+      ['复制中心坐标', '180,320'],
+      ['复制 ADB 点击命令', 'adb shell input tap 180 320']
+    ]) {
+      await row.click({ button: 'right' })
+      await moreItem(title).click()
+      await until(async () => (await copied()) === value)
+    }
+    await button('复制文字颜色').click()
+    await until(async () => (await copied()) === '#FFFFFF')
+    await button('复制背景颜色').click()
+    await until(async () => (await copied()) === '#2564BC')
+    await button('复制全部属性').click()
+    await until(async () => (await copied()).includes('clickable=true'))
+    assert.match(await copied(), /text=HiTools/)
+    assert.doesNotMatch(await read('commands'), /input tap/)
+  } finally {
+    await app.evaluate(({ clipboard, BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      ;[clipboard.writeText, win.isFocused] = globalThis.restoreLayoutCopy
+      delete globalThis.restoreLayoutCopy
+      delete globalThis.layoutCopy
+    })
+  }
+})
+
+test('layout keeps a repeated node on an identical snapshot and avoids guessing when it changes', async () => {
+  const xml = (await captureFixture())
+    .replace('dev.a:id/title', 'dev.a:id/open')
+    .replace('TextView', 'Button')
+    .replace('Another', 'HiTools')
+  await write('hierarchy.xml', xml)
+  await inspectorPanes()
+  await panel.locator('canvas.luna-image-viewer-image').click()
+  await text('200 × 80').waitFor()
+  await hold(() => button('刷新布局').click())
+  await release()
+  await until(async () => (await read('commands')).match(/dev\.hitools\.device\.Layout \//g)?.length === 2)
+  await until(() => button('保存 XML').isEnabled())
+  await text('200 × 80').waitFor()
+  await write('hierarchy.xml', xml.replace('[280,360]', '[281,360]'))
+  await button('刷新布局').click()
+  await text('组件总数').waitFor()
+})
+
+test('layout refresh restores the same widget after reorder and clears a missing or ambiguous match', async () => {
+  const xml = await captureFixture()
+  await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  await canvas.click()
+  await button('放大').click()
+  const width = await canvas.evaluate((el) => el.style.width)
+  const input = panel.getByPlaceholder('搜索组件或属性')
+  await input.fill('id:open')
+  const changed = xml
+    .replace(
+      '<node class="android.widget.Button"',
+      '<node class="android.view.View"/><node class="android.widget.Button"'
+    )
+    .replace('HiTools', 'Renamed')
+  await write('hierarchy.xml', changed)
+  await page.keyboard.press('F5')
+  await panel.locator('.inspect-detail').getByText('Renamed').waitFor()
+  assert.equal(await input.inputValue(), 'id:open')
+  assert.equal(await canvas.evaluate((el) => el.style.width), width)
+  await write(
+    'hierarchy.xml',
+    changed
+      .replace('dev.a:id/title', 'dev.a:id/open')
+      .replace('TextView', 'Button')
+      .replace('Another', 'Renamed')
+  )
+  await button('刷新布局').click()
+  await text('组件总数').waitFor()
+  assert.equal(await panel.locator('.inspect-class').count(), 0)
+  await input.clear()
+  await canvas.click()
+  await text('200 × 80').waitFor()
+  await write('hierarchy.xml', xml.replace('dev.a:id/open', 'dev.a:id/replacement'))
+  await button('刷新布局').click()
+  await text('组件总数').waitFor()
+  assert.equal(await panel.locator('.inspect-class').count(), 0)
+})
+
+test('layout refresh retains a labeled widget without an ID, other expanded branches and folded groups', async () => {
+  const base = await captureFixture()
+  const xml = base
+    .replace(' resource-id="dev.a:id/open"', '')
+    .replace(
+      '<node class="android.widget.TextView"',
+      '<node class="android.view.ViewGroup"><node class="android.widget.TextView"'
+    )
+    .replace('</hierarchy>', '</node></hierarchy>')
+  await write('hierarchy.xml', xml)
+  await inspectorPanes()
+  await panel.getByRole('treeitem').filter({ hasText: 'ViewGroup' }).dblclick()
+  await panel.getByRole('treeitem').filter({ hasText: 'Another' }).waitFor()
+  await panel.locator('canvas.luna-image-viewer-image').click()
+  await button('交互状态').click()
+  await write('hierarchy.xml', xml.replace('[280,360]', '[285,360]'))
+  await button('刷新布局').click()
+  await text('205 × 80').waitFor()
+  assert.equal(await button('交互状态').getAttribute('aria-expanded'), 'false')
+  await panel.getByRole('treeitem').filter({ hasText: 'Another' }).waitFor()
+  await button('返回页面概览').click()
+  await text('组件总数').waitFor()
 })
 
 test('layout inspector links the screenshot, tree, attributes, XPath and untouched XML', async () => {
@@ -1088,7 +1819,8 @@ test('layout inspector links the screenshot, tree, attributes, XPath and untouch
   await button('全部折叠').click()
   await button('全部展开').click()
   await panel.getByPlaceholder('搜索组件或属性').fill('Another')
-  await panel.locator('.inspect-results button').click()
+  await panel.getByRole('treeitem').filter({ hasText: 'Another' }).click()
+  assert.equal(await panel.getByPlaceholder('搜索组件或属性').inputValue(), 'Another')
   await text('100 × 38').waitFor()
   await button('向右旋转').click()
   await canvas.click()
@@ -1101,7 +1833,7 @@ test('layout inspector links the screenshot, tree, attributes, XPath and untouch
   await tab('布局')
   assert.equal(await panel.locator('.inspect-class').innerText(), 'android.widget.Button')
   const commands = await read('commands')
-  assert.equal(commands.match(/dev\.hitools\.device\.Layout/g).length, 1)
+  assert.equal(commands.match(/dev\.hitools\.device\.Layout \//g).length, 1)
   assert.doesNotMatch(commands, /uiautomator dump/)
 })
 test('layout XPath resolves the selected node in exported XML without a unique resource id', async () => {
@@ -1142,6 +1874,43 @@ test('layout retries a rotated frame once and never overlays a persistently inco
   assert.ok(await button('保存截图').isEnabled())
   assert.equal(await panel.locator('.inspect-xml').count(), 0)
 })
+test('layout selects the last ordinary click made while waiting for the matching tree', async () => {
+  await captureFixture()
+  await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  await canvas.click({ position: { x: 10, y: 10 } })
+  await text('100 × 38').waitFor()
+  await hold(() => button('刷新布局').click())
+  try {
+    await text('正在读取组件树…').waitFor()
+    await canvas.click({ position: { x: 110, y: 90 } })
+    await canvas.click()
+    await text('已记录点击位置，正在读取组件树…').waitFor()
+    assert.equal(await panel.locator('.inspect-class').count(), 0)
+  } finally {
+    await release()
+  }
+  await panel.locator('.inspect-class').waitFor()
+  assert.equal(await panel.locator('.inspect-class').innerText(), 'android.widget.Button')
+  await text('200 × 80').waitFor()
+})
+
+test('layout clears the old selection outside an Android dialog and leaves the measurement anchor intact', async () => {
+  const xml = await captureFixture()
+  await write('hierarchy.xml', xml.replace('[0,0][360,640]', '[20,100][340,540]'))
+  await inspectorPanes()
+  const canvas = panel.locator('canvas.luna-image-viewer-image')
+  const outside = { position: { x: 12, y: 61 } }
+  await canvas.click()
+  await text('200 × 80').waitFor()
+  await canvas.click(outside)
+  assert.equal(await panel.locator('.inspect-class').count(), 0)
+  await canvas.click()
+  await button('测量间距').click()
+  await canvas.click(outside)
+  await panel.getByLabel('测量标注').getByText('200 × 80 px').waitFor()
+})
+
 test('layout refresh shows the new screenshot before XML and recovers after a busy window', async () => {
   await captureFixture()
   await tab('布局')
@@ -1156,6 +1925,7 @@ test('layout refresh shows the new screenshot before XML and recovers after a bu
   try {
     await text('正在读取组件树…').waitFor()
     assert.equal(await canvas.getAttribute('width'), '400')
+    await canvas.click({ position: { x: 10, y: 10 } })
     assert.equal(await panel.locator('.inspect-class').count(), 0)
     assert.equal(await button('复制 XML').isEnabled(), false)
     assert.equal(await button('刷新布局').isEnabled(), false)
@@ -1171,6 +1941,7 @@ test('layout refresh shows the new screenshot before XML and recovers after a bu
   await captureFixture()
   await button('刷新布局').click()
   await until(() => button('保存 XML').isEnabled())
+  await text('200 × 80').waitFor()
   await canvas.click()
   await text('200 × 80').waitFor()
   const commands = await read('commands')
@@ -1338,7 +2109,7 @@ test('capture history groups exports, restores saved files offline and removes o
   try {
     const restored = await second.firstWindow()
     restored.setDefaultTimeout(6000)
-    await restored.getByRole('navigation').getByRole('button', { name: 'ADB 管理' }).click()
+    await restored.getByRole('navigation').getByRole('button', { name: '设备管理' }).click()
     await restored.locator('.adb-empty').waitFor()
     await restored.getByRole('button', { name: '媒体记录' }).click()
     const media = restored.getByRole('dialog')
@@ -1748,7 +2519,7 @@ test('switching ADB tabs keeps open shells, but returning from another tool only
   await nav('JSON 格式化')
   await page.locator('.json-workspace:visible').waitFor()
   await write('commands')
-  await nav('ADB 管理')
+  await nav('设备管理')
   await ready.waitFor()
   await until(async () => (await read('commands')).match(/-tt/g)?.length === 1)
   await button('终端 1').click()
@@ -1763,7 +2534,7 @@ test('returning to a different panel does not reopen hidden shell sessions', asy
   await nav('JSON 格式化')
   await page.locator('.json-workspace:visible').waitFor()
   await write('commands')
-  await nav('ADB 管理')
+  await nav('设备管理')
   await until(async () => (await read('commands')).includes('ps -A'))
   await text('u0_a1').waitFor()
   assert.doesNotMatch(await read('commands'), /-tt/)
@@ -2114,7 +2885,10 @@ test('late empty device scan cannot invalidate a newer connection', async () => 
 })
 test('ADB header keeps device management and the offline page keeps wireless setup', async () => {
   const head = page.locator('.adb-head')
-  assert.ok(await head.getByTitle('设备管理器').isVisible())
+  assert.match(await page.locator('.crumb').innerText(), /设备管理$/)
+  assert.ok(await head.getByRole('tablist', { name: '设备管理', exact: true }).isVisible())
+  assert.ok(await head.getByTitle('ADB 设置', { exact: true }).isVisible())
+  assert.ok(await head.getByTitle('设备连接').isVisible())
   assert.equal(await head.getByTitle(/刷新设备|无线连接或配对/).count(), 0)
   await page.getByLabel('选择设备').selectOption('192.168.0.2:5555')
   await page.getByRole('button', { name: '无线连接', exact: true }).click()
@@ -2223,7 +2997,7 @@ test('file browser opens at root, navigates breadcrumbs, filters and preserves v
   await page.keyboard.press('Escape')
   await panel.getByTitle('预览', { exact: true }).click()
   await page.reload()
-  await nav('ADB 管理')
+  await nav('设备管理')
   await page.getByLabel('选择设备').selectOption('review')
   await tab('文件')
   await text('权限').waitFor()
@@ -2836,7 +3610,7 @@ test('applications zoom, launch on double click and remember grid size, system f
   await dialog().getByText('dev.a').waitFor()
   await page.keyboard.press('Escape')
   await page.reload()
-  await nav('ADB 管理')
+  await nav('设备管理')
   await page.getByLabel('选择设备').selectOption('review')
   await tab('应用')
   await text('数据大小').waitFor()
@@ -4239,7 +5013,7 @@ test('a late app lookup after reload cannot bind the new process list to a stale
       })
     )
     await page.reload()
-    await nav('ADB 管理')
+    await nav('设备管理')
     await page.getByLabel('选择设备').selectOption('review')
     await release()
     await write(

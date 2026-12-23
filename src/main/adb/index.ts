@@ -113,6 +113,21 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
   >()
   const services = new Map<string, ReturnType<typeof packageService>>()
   const dex = join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'build/apps.dex')
+  // UiAutomation only allows one active reader per device.
+  const layoutReads = new Map<string, Promise<void>>()
+  async function readLayout<T>(serial: string, read: () => Promise<T>) {
+    const request = (layoutReads.get(serial) ?? Promise.resolve()).then(read)
+    const done = request.then(
+      () => {},
+      () => {}
+    )
+    layoutReads.set(serial, done)
+    try {
+      return await request
+    } finally {
+      if (layoutReads.get(serial) === done) layoutReads.delete(serial)
+    }
+  }
   const inventories = new Map<string, { user: string; packages: Map<string, Package> }>()
   function closePackages(serial: string) {
     services.get(serial)?.close()
@@ -914,7 +929,9 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       case 'sample':
         return adb.sample()
       case 'layout':
-        return adb.layout(dex)
+        return readLayout(serial, () => adb.layout(dex))
+      case 'textStyle':
+        return readLayout(serial, () => adb.textStyle(dex, arg))
       case 'screenshot': {
         const result = await adb.capture(arg === 'layout')
         if (arg !== 'history' || win !== getWindow() || win.isDestroyed()) return result
