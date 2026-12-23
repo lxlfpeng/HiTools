@@ -67,6 +67,9 @@
     }
     .adb-filter {
       min-width: 56px;
+      &[aria-label='PID'] {
+        width: 74px;
+      }
     }
   }
   .adb-log {

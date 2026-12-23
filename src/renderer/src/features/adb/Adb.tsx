@@ -3,9 +3,9 @@ import { ScreenShare, Settings, Smartphone, Wifi, Unplug } from 'lucide-react'
 import type { Device, PackageResult } from '../../../../shared/adb'
 import { useApp } from '../../store'
 import { FlatDialog } from '../../components/FlatDialog'
-import { LocalRecordings, RecordingsButton, useRecordings } from './LocalRecordings'
-import { Target, bridge, reason } from './common'
-import { Overview, HostButtons, type OverviewControls } from './Overview'
+import { CaptureHistory, HistoryButton, useCaptureHistory } from './CaptureHistory'
+import { Target, bridge, reason, type ProcessLink } from './common'
+import { Overview, AdbCliButton, type OverviewControls } from './Overview'
 import { Files } from './Files'
 import { Applications } from './Applications'
 import { PackageReports } from './usePackages'
@@ -65,7 +65,7 @@ export default function Adb() {
   useEffect(() => {
     if (tab !== selectedTab) setTab(tab)
   }, [tab, selectedTab])
-  const library = useRecordings(online ? device.sessionId : undefined)
+  const library = useCaptureHistory()
   // Pending IPC calls outlive Panels on disconnect. Keep results tied to their original device.
   const [reports, setReports] = useState<BatchReport[]>([])
   const [viewing, setViewing] = useState<BatchReport>()
@@ -136,13 +136,13 @@ export default function Adb() {
     }
   }, [visible, managing, busy, revision])
 
-  async function action(kind: 'connect' | 'disconnect' | 'openAdbCli' | 'rootMode' | 'restartAdb', arg = '') {
+  async function action(kind: 'connect' | 'disconnect' | 'openAdbCli' | 'rootMode', arg = '') {
     show(null)
     setBusy(true)
     setInfo('')
     try {
       const result = await bridge.run(serial, kind, arg, kind === 'connect' ? code.trim() : '')
-      if ((kind === 'restartAdb' || kind === 'rootMode') && result) setDevices([])
+      if (kind === 'rootMode' && result) setDevices([])
       if (kind === 'connect' && !code.trim()) select(arg)
       if (typeof result === 'string') setInfo(result)
     } catch (e) {
@@ -269,7 +269,7 @@ export default function Adb() {
           <button onClick={library.clearWarning}>关闭</button>
         </div>
       )}
-      {visible && library.selected && <LocalRecordings library={library} />}
+      {visible && library.viewer && <CaptureHistory library={library} />}
       {online ? (
         <PackageReports.Provider value={receiveReport}>
           <Panels
@@ -277,6 +277,7 @@ export default function Adb() {
             serial={serial}
             sessionId={device.sessionId}
             tab={tab}
+            setTab={setTab}
             visible={visible}
             controls={{ busy, action, library }}
           />
@@ -284,9 +285,8 @@ export default function Adb() {
       ) : (
         <>
           <div className="adb-bar overview-tools">
-            <HostButtons busy={busy} action={action} />
-            <i />
-            <RecordingsButton library={library} />
+            <AdbCliButton busy={busy} action={action} />
+            <HistoryButton library={library} />
           </div>
           <div className="adb-empty">
             <Smartphone size={42} />
@@ -364,15 +364,23 @@ function Panels({
   serial,
   sessionId,
   tab,
+  setTab,
   visible,
   controls
 }: {
   serial: string
   sessionId?: number
   tab: Page
+  setTab: (page: Page) => void
   visible: boolean
   controls: OverviewControls
 }) {
+  // This state belongs to the keyed device session. A fresh object represents each explicit jump.
+  const [link, setLink] = useState<ProcessLink>()
+  function navigate(target: ProcessLink) {
+    setLink(target)
+    setTab(target.page)
+  }
   const [visited, setVisited] = useState<Page[]>([])
   useEffect(() => {
     setVisited((old) => (old.includes(tab) ? old : [...old, tab]))
@@ -383,7 +391,15 @@ function Panels({
         const View = name === '概览' ? null : pages[name]
         return (
           <div role="tabpanel" aria-label={name} key={name} hidden={name !== tab}>
-            <Target.Provider value={{ serial, sessionId, active: visible && tab === name }}>
+            <Target.Provider
+              value={{
+                serial,
+                sessionId,
+                active: visible && tab === name,
+                navigate,
+                link: link?.page === name ? link : undefined
+              }}
+            >
               {name === '投屏' ? (
                 sessionId !== undefined &&
                 visible &&

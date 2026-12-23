@@ -1,8 +1,7 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Eye, LayoutGrid, List, RefreshCw } from 'lucide-react'
-import FileList, { type IFile } from 'luna-file-list'
-import LunaFileList from 'luna-file-list/react'
+import { FileSelection } from './FileSelection'
 import PathBar from 'luna-path-bar/react'
 import Split, { LunaSplitPaneItem as Pane } from 'luna-split-pane/react'
 import escape from 'licia/escape'
@@ -16,12 +15,11 @@ import type { Entry, AdbResults, Transfer } from '../../../../shared/adb'
 import { FlatDialog } from '../../components/FlatDialog'
 import { Menu, type Popup } from '../../components/widgets'
 import { useApp } from '../../store'
-import { bridge, FieldDialog, Filter, reason, Target, matches } from './common'
+import { bridge, bytes, FieldDialog, Filter, reason, Target, matches } from './common'
 import { FilePreview } from './FilePreview'
 import { FileTransfers, useTransfers } from './FileTransfers'
 import './files.scss'
 
-FileList.i18n.locale('zh-CN')
 const layoutKey = 'hitools.adb.files.layout'
 function layout() {
   let saved
@@ -51,7 +49,21 @@ function toFile(row: Entry) {
     mime: /^(json|xml|log|md|csv)$/.test(ext) ? 'text/plain' : mime(ext)
   }
 }
-const entry = (file: IFile) => (file as ReturnType<typeof toFile>).entry
+function SelectionSummary({ rows }: { rows: Entry[] }) {
+  const files = rows.filter((row) => !row.dir)
+  const folders = rows.length - files.length
+  const size = bytes(files.reduce((sum, row) => sum + row.bytes, 0))
+  return (
+    <div className="device-placeholder">
+      <div>
+        已选择 {folders ? folders + ' 个文件夹' : ''}
+        {folders && files.length ? '、' : ''}
+        {files.length ? files.length + ' 个文件，共 ' + size : ''}
+        {folders > 0 && files.length > 0 && <div>大小不含文件夹内容</div>}
+      </div>
+    </div>
+  )
+}
 const root = '/'
 function clean(path: string) {
   const parts: string[] = []
@@ -63,7 +75,8 @@ function clean(path: string) {
 }
 
 export function Files() {
-  const { serial, active } = useContext(Target)
+  const { serial, active, link } = useContext(Target)
+  const opened = useRef<typeof link>(undefined)
   const theme = useApp((s) => (s.prefs.theme === 'system' ? 'auto' : s.prefs.theme))
   const [prefs, save] = useState(layout)
   function update(change: Partial<typeof prefs>) {
@@ -76,7 +89,8 @@ export function Files() {
   const [index, setIndex] = useState(0)
   const path = history[index]
   const [data, setData] = useState<AdbResults['files']>()
-  const [selected, select] = useState<Entry>()
+  const [selection, select] = useState<Entry[]>([])
+  const selected = selection.length === 1 ? selection[0] : undefined
   const [query, filter] = useState('')
   const [dialog, show] = useState<'mkdir' | 'rename' | 'preview'>()
   const [popup, setPopup] = useState<Popup>()
@@ -135,7 +149,7 @@ export function Files() {
         setIndex(index + 1)
       }
       setData(listing)
-      select(undefined)
+      select([])
       filter('')
     } catch (e) {
       if (id === generation.current) fail(reason(e))
@@ -147,8 +161,11 @@ export function Files() {
     }
   }
   useEffect(() => {
-    if (active) void go(path)
-    else {
+    if (active) {
+      const destination = link !== opened.current ? link?.path : undefined
+      opened.current = link
+      void go(destination || path)
+    } else {
       show(undefined)
       setPopup(undefined)
       highlight(false)
@@ -156,24 +173,24 @@ export function Files() {
     return () => {
       generation.current++
     }
-  }, [active])
+  }, [active, link])
   useEffect(() => {
     if (!message) return
     const timer = setTimeout(() => notice(''), 4500)
     return () => clearTimeout(timer)
   }, [message])
-  async function perform(task: Promise<string>, refresh = false) {
+  async function perform(task: Promise<string | null>, refresh = false) {
     setBusy(true)
     notice('')
     fail('')
-    let result = '',
+    let result: string | null = '',
       problem = ''
     try {
       result = await task
     } catch (e) {
       problem = reason(e)
     }
-    if (refresh) await go(path)
+    if (refresh && result !== null) await go(path)
     if (result) notice(result)
     if (problem) fail(problem)
     setBusy(false)
@@ -193,7 +210,7 @@ export function Files() {
   function open(file: Entry) {
     if (locked) return
     if (file.dir) return void go(full(file))
-    select(file)
+    select([file])
     if (/\.(pdf|webm|mkv|mov|mp4|avi|m4v)$/i.test(file.name)) show('preview')
     else if (/\.(txt|log|csv|md|json|xml|png|gif|bmp|webp|jpe?g|wav|mp3|flac|m4a)$/i.test(file.name))
       void perform(
@@ -201,11 +218,33 @@ export function Files() {
       )
     else show('preview')
   }
-  function menu(event: MouseEvent, file?: IFile) {
+  function menu(event: MouseEvent, rows: Entry[]) {
     event.preventDefault()
     if (locked) return
-    const row = file && entry(file)
-    select(row)
+    select(rows)
+    const [row] = rows
+    const copyPaths = () =>
+      window.desktop.copyText(rows.map(full).join('\n')).catch((error) => fail(reason(error)))
+    if (rows.length > 1) {
+      const targets = rows.map(({ name, bytes, dir, version, sourceVersion }) => ({
+        name,
+        bytes,
+        dir,
+        version,
+        sourceVersion
+      }))
+      setPopup({
+        x: event.clientX,
+        y: event.clientY,
+        items: [
+          { title: '批量下载', run: () => perform(bridge.runFiles(serial, 'download', path, targets)) },
+          { title: '复制路径', run: copyPaths },
+          null,
+          { title: '批量删除', run: () => perform(bridge.runFiles(serial, 'delete', path, targets), true) }
+        ]
+      })
+      return
+    }
     setPopup({
       x: event.clientX,
       y: event.clientY,
@@ -226,7 +265,7 @@ export function Files() {
                   )
                 )
             },
-            { title: '复制路径', run: () => window.desktop.copyText(full(row)) },
+            { title: '复制路径', run: copyPaths },
             null,
             { title: '删除', run: () => perform(bridge.run(serial, 'delete', full(row), row.version), true) },
             { title: '重命名', run: () => show('rename') }
@@ -292,28 +331,14 @@ export function Files() {
           value={query}
           set={(q) => {
             filter(q)
-            select(undefined)
+            select([])
           }}
         />
         <i />
-        <button
-          title="图标视图"
-          aria-pressed={!prefs.list}
-          onClick={() => {
-            select(undefined)
-            update({ list: false })
-          }}
-        >
+        <button title="图标视图" aria-pressed={!prefs.list} onClick={() => update({ list: false })}>
           <LayoutGrid />
         </button>
-        <button
-          title="列表视图"
-          aria-pressed={prefs.list}
-          onClick={() => {
-            select(undefined)
-            update({ list: true })
-          }}
-        >
+        <button title="列表视图" aria-pressed={prefs.list} onClick={() => update({ list: true })}>
           <List />
         </button>
         <i />
@@ -353,16 +378,15 @@ export function Files() {
                     if (!locked && files.length) void perform(bridge.uploadDrop(serial, path, files), true)
                   }}
                 >
-                  <LunaFileList
-                    key={String(prefs.list)}
+                  <FileSelection
                     theme={theme}
-                    listView={prefs.list}
+                    list={prefs.list}
                     files={files}
-                    columns={['name', 'mode', 'mtime', 'type', 'size']}
-                    onSelect={(file) => select(entry(file))}
-                    onDeselect={() => select(undefined)}
-                    onDoubleClick={(_, file) => open(entry(file))}
-                    onContextMenu={menu}
+                    selection={selection}
+                    select={select}
+                    locked={locked}
+                    open={open}
+                    menu={menu}
                   />
                   {!files.length && (
                     <div className="device-placeholder">
@@ -373,15 +397,20 @@ export function Files() {
                 </div>
               </Pane>
               <Pane weight={prefs.right} minSize={180} visible={prefs.preview} className="device-preview">
-                {active && prefs.preview && dialog !== 'preview' && (
-                  <FilePreview
-                    key={previewKey}
-                    file={selected}
-                    serial={serial}
-                    theme={theme}
-                    path={selected ? full(selected) : path}
-                  />
-                )}
+                {active &&
+                  prefs.preview &&
+                  dialog !== 'preview' &&
+                  (selection.length > 1 ? (
+                    <SelectionSummary rows={selection} />
+                  ) : (
+                    <FilePreview
+                      key={previewKey}
+                      file={selected}
+                      serial={serial}
+                      theme={theme}
+                      path={selected ? full(selected) : path}
+                    />
+                  ))}
               </Pane>
             </Split>
           </Pane>

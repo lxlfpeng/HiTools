@@ -1,15 +1,14 @@
 import { command } from './recordCommand'
-import { app, dialog, type BrowserWindow } from 'electron'
+import { app, type BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { createReadStream, createWriteStream, unlinkSync } from 'node:fs'
+import { createWriteStream, unlinkSync } from 'node:fs'
 import type { castCapture } from './screencast/capture'
 import { unlink, open, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { atomicWrite } from '../atomic'
 import type { RecordEvent, Recording, RecordSettings } from '../../shared/adb'
 import type { client } from './client'
-import { recordingFile, recordings, retainRecording } from './media'
+import { temporaryVideos, retainRecording } from './captureLibrary'
 import { validateRecording } from './recordVideo'
 
 type Adb = ReturnType<typeof client>
@@ -26,7 +25,7 @@ export function stopRecording(serial?: string, id?: string, cancel = false) {
 
 function checkCapacity(serial: string) {
   if (active.has(serial)) throw Error('此设备已在录屏')
-  if (recordings().length + active.size >= 12) throw Error('请先保存并移除部分本地录屏')
+  if (temporaryVideos() + active.size >= 12) throw Error('请先在「媒体记录」中保存并移除部分录屏')
 }
 
 export async function recordCast(
@@ -270,24 +269,5 @@ export async function recordScreen(
     if (!retained) await unlink(local).catch(() => {})
     if (uploaded && !retained && adb.isCurrent())
       await adb.shell(adb.deviceGuard() + 'rm -f ' + program, 3000).catch(() => {})
-  }
-}
-
-export async function saveRecording(win: BrowserWindow, serial: string, url: string) {
-  const item = recordingFile(serial, url)
-  if (item.saving) throw Error('录屏正在保存')
-  item.saving = true
-  try {
-    const pick = await dialog.showSaveDialog(win, {
-      title: '保存录屏',
-      defaultPath: 'HiTools-' + Date.now() + '.mp4',
-      filters: [{ name: 'MP4', extensions: ['mp4'] }]
-    })
-    if (pick.canceled) return ''
-    await atomicWrite(pick.filePath, (file) => file.writeFile(createReadStream(item.path)))
-    item.clip.saved = true
-    return '录屏已保存'
-  } finally {
-    item.saving = false
   }
 }

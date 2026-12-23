@@ -9,11 +9,24 @@ import {
   useSyncExternalStore,
   type ReactNode
 } from 'react'
-import type { AdbAction, AdbResults } from '../../../../shared/adb'
+import type { AdbAction, AdbResults, ProcessRow } from '../../../../shared/adb'
 import { RefreshCw } from 'lucide-react'
 import { FlatDialog } from '../../components/FlatDialog'
 
-export const Target = createContext<{ serial: string; active: boolean; sessionId?: number }>({
+export type ProcessLink = {
+  page: '应用' | '日志' | '文件' | '性能'
+  row: ProcessRow
+  user: string
+  path?: string
+  system?: boolean
+}
+export const Target = createContext<{
+  serial: string
+  active: boolean
+  sessionId?: number
+  link?: ProcessLink
+  navigate?: (target: ProcessLink) => void
+}>({
   serial: '',
   active: false
 })

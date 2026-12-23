@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useMemo } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowDownToLine,
@@ -16,7 +16,7 @@ import type Logcat from 'luna-logcat'
 import dateFormat from 'licia/dateFormat'
 import 'luna-logcat/css'
 import 'luna-virtual-list/css'
-import { bridge, Filter, matches, useAdbTheme, useDevice } from './common'
+import { Target, bridge, Filter, matches, useAdbTheme, useDevice } from './common'
 import { logRow, resumeTime } from './log'
 import type { LogcatEntry } from '../../../../shared/adb'
 import { Menu, at, type Popup } from '../../components/widgets'
@@ -47,6 +47,17 @@ export function Logs() {
   const [ended, end] = useState(false)
   const [rows, setRows] = useState<LogRow[]>([])
   const [pkg, setPkg] = useState('')
+  const { link } = useContext(Target)
+  const [pid, setPid] = useState('')
+  useLayoutEffect(() => {
+    if (!link) return
+    setPid(String(link.row.pid))
+    setPkg('')
+    setTag('')
+    change('')
+    setLevel('V')
+    pause(false)
+  }, [link])
   const theme = useAdbTheme()
   const log = useRef<Logcat | null>(null)
   const [popup, menu] = useState<Popup>()
@@ -160,16 +171,18 @@ export function Logs() {
       bridge.stop(id)
     }
   }, [s.active, s.serial, s.revision, paused])
+  const exactPid = pid.trim()
   const visible = useMemo(
     () =>
       rows.filter(
         (r) =>
           levels.indexOf(r.level) >= levels.indexOf(level) &&
+          (!exactPid || r.pid === exactPid) &&
           matches(r.raw, filter) &&
           matches(r.tag, tag) &&
           matches(packageName(r), pkg)
       ),
-    [rows, level, filter, tag, pkg]
+    [rows, level, filter, tag, pkg, exactPid]
   )
   useEffect(() => {
     const view = log.current
@@ -246,6 +259,7 @@ export function Logs() {
           ))}
         </select>
         <Filter value={pkg} set={setPkg} placeholder="包名" />
+        <Filter value={pid} set={setPid} placeholder="PID" />
         <Filter value={tag} set={setTag} placeholder="标签" />
         <Filter value={filter} set={change} />
         <span className="spacer" />
@@ -332,7 +346,8 @@ export function Logs() {
           tag,
           level,
           pkg,
-          filter || tag || pkg || level !== 'V' ? visible[0]?.id : null
+          exactPid,
+          exactPid || filter || tag || pkg || level !== 'V' ? visible[0]?.id : null
         ])}
         className="adb-log"
         theme={theme}

@@ -308,6 +308,7 @@ export function processes(output: string, packages: string, user: string, top = 
     const sameUser = Math.floor(Number(uid) / 100000) === Number(user)
     rows.push({
       identity: [pid, uid, name].join(':'),
+      uid: /^\d+$/.test(uid) ? uid : undefined,
       pid: +pid,
       user: owner,
       rss,
@@ -390,55 +391,6 @@ export function metrics(data: string): Sample {
     level: field('level'),
     temperature: field('temperature') / 10,
     voltage: field('voltage') / 1000
-  }
-}
-
-export const overviewCommand = [
-  'getprop',
-  'wm size',
-  'wm density',
-  'settings get system font_scale',
-  'uname -r',
-  'getconf _NPROCESSORS_ONLN',
-  'df -k /data | tail -1',
-  'ip -o -4 addr show scope global',
-  'cat /proc/meminfo',
-  'dumpsys battery',
-  'cat /proc/uptime',
-  'id -u'
-].join('; echo "__HITOOLS__"; ')
-
-export function overview(data: string): Record<string, string> {
-  const [props, size, density, font, kernel, cores, storage, ip, mem, battery, uptime, uid] = data
-    .split('__HITOOLS__')
-    .map((s) => s.trim())
-  if (!uptime) throw Error('未能读取完整的设备信息')
-  const dict = new Map(Array.from(props.matchAll(/^\[(.+?)\]: \[(.*)\]$/gm), (m) => [m[1], m[2]]))
-  const prop = (key: string) => dict.get('ro.' + key) || '—'
-  const info = metrics([uptime, mem, battery].join('\n'))
-  const capacity = storage.split(/\s+/)
-  const gb = (n: number) => (Number.isFinite(n) ? (n / 1048576).toFixed(1) + ' GiB' : '—')
-  const usage = (used: number, total: number) => gb(used) + ' / ' + gb(total)
-  return {
-    adbUid: uid || '',
-    品牌: prop('product.brand'),
-    型号: prop('product.model'),
-    设备名: prop('product.device'),
-    'Android 版本': prop('build.version.release'),
-    'API 级别': prop('build.version.sdk'),
-    内核: kernel,
-    处理器: dict.get('ro.soc.model') || prop('hardware'),
-    'CPU 架构': prop('product.cpu.abi'),
-    核心数: cores,
-    内存: usage(info.used, info.total),
-    存储: usage(+capacity[2], +capacity[1]),
-    'IP 地址': Array.from(ip.matchAll(/\binet ([\d.]+)/g), (m) => m[1]).join(', ') || '—',
-    物理分辨率: size.match(/(\d+x\d+)/)?.[1] || '—',
-    当前分辨率: size.match(/\d+x\d+/g)?.at(-1) || '—',
-    屏幕密度: density.match(/\d+/g)?.at(-1) || '—',
-    字体缩放: font || '—',
-    电量: Number.isFinite(info.level) ? info.level + '%' : '—',
-    运行时间: Math.floor(info.uptime / 3600) + ' 小时 ' + Math.floor((info.uptime / 60) % 60) + ' 分钟'
   }
 }
 

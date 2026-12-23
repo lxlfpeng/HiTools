@@ -14,7 +14,7 @@
     label {
       flex: none;
     }
-    button.stop-process {
+    button.process-action {
       width: auto;
       padding-inline: 9px;
       background: var(--files-hover);
@@ -42,5 +42,27 @@
         vertical-align: top;
       }
     }
+  }
+}
+
+.process-details {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+  > div {
+    display: grid;
+    grid-template-columns: 95px 1fr;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--line);
+    &:last-child {
+      border: 0;
+    }
+  }
+  dt {
+    color: var(--hint);
+  }
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
   }
 }

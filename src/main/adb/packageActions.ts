@@ -28,6 +28,13 @@ export function clearCachedUsage(inventory: Map<string, Package> | undefined, id
   if (inventory && item) inventory.set(id, { ...item, dataSize: undefined, cacheSize: undefined })
 }
 
+export async function launcher(adb: Device, user: string, pkg: string) {
+  const intent = '--user ' + user + ' -a android.intent.action.MAIN -c android.intent.category.LAUNCHER'
+  const resolved = await adb.shell('cmd package resolve-activity --brief ' + intent + ' -p ' + pkg)
+  const component = resolved.split(/\r?\n/).find((line) => line.startsWith(pkg + '/'))
+  return component && intent + ' -n ' + quote(component)
+}
+
 // Both single and bulk actions have their confirmation and user checks at the call site.
 export async function applyPackageAction(
   adb: Device,
@@ -37,13 +44,11 @@ export async function applyPackageAction(
 ) {
   let output: string
   if (action === 'launch' || action === 'thaw') {
-    const intent = '--user ' + user + ' -a android.intent.action.MAIN -c android.intent.category.LAUNCHER'
-    const resolved = await adb.shell('cmd package resolve-activity --brief ' + intent + ' -p ' + pkg)
-    const component = resolved.split(/\r?\n/).find((line) => line.startsWith(pkg + '/'))
+    const component = await launcher(adb, user, pkg)
     if (!component) throw Error('此应用没有可启动的桌面入口')
     await adb.checkUser(user)
     const start = action === 'thaw' ? 'am start -W ' : 'am start '
-    output = await adb.packageShell(start + intent + ' -n ' + quote(component), user)
+    output = await adb.packageShell(start + component, user)
   } else {
     output = await adb.packageShell(commands[action] + ' --user ' + user + ' ' + pkg, user)
   }

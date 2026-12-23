@@ -15,7 +15,7 @@ import {
 } from 'node:fs/promises'
 import { apkVersions, captureApks, checkPaths } from './apkTransfer'
 import { randomUUID } from 'node:crypto'
-import type { Entry, Package, Transfer } from '../../shared/adb'
+import type { Entry, FileTarget, Package, Transfer } from '../../shared/adb'
 import {
   apkFileName,
   child,
@@ -285,7 +285,7 @@ export function fileTransfers(
       send()
     }
   }
-  async function remove(path: string, listed: string) {
+  async function prepareRemoval(path: string, listed?: string) {
     const target = quote(path)
     const stat = `stat -c '${fileVersionFormat}' ${target}`
     await adb.verifyTarget()
@@ -295,12 +295,17 @@ export function fileTransfers(
     const type = parseInt(mode[1], 16) & 0xf000
     if (![0x4000, 0x8000, 0xa000].includes(type)) throw Error('不支持删除特殊文件')
     const directory = type === 0x4000
-    const message = directory
-      ? '永久删除文件夹 ' + path + ' 及其全部内容？'
-      : '永久删除' + (type === 0xa000 ? '符号链接 ' : '文件 ') + path + '？'
-    if (!(await confirm(message))) return ''
-    // Run the final lstat and removal in one device shell. Never recurse for files or links.
-    return adb.mutateFile(path, fileVersionGuard(path, before) + (directory ? 'rm -r ' : 'rm ') + target)
+    const label = directory
+      ? '文件夹 ' + path + ' 及其全部内容'
+      : (type === 0xa000 ? '符号链接 ' : '文件 ') + path
+    // Check lstat and remove in one device shell. Never recurse for files or links.
+    const command = fileVersionGuard(path, before) + (directory ? 'rm -r ' : 'rm ') + target
+    return { label, run: () => adb.mutateFile(path, command) }
+  }
+  async function remove(path: string, listed: string) {
+    const item = await prepareRemoval(path, listed)
+    if (!(await confirm('永久删除' + item.label + '？'))) return ''
+    return item.run()
   }
   async function save(
     remote: string,
@@ -357,11 +362,17 @@ export function fileTransfers(
   async function folder(remote: string, listed?: string) {
     await adb.verifyTarget()
     const source = await sourceVersion(adb, remote, listed)
+    const parent = await chooseDirectory()
+    return parent ? saveFolder(remote, parent, source) : ''
+  }
+  async function chooseDirectory() {
     const choice = await dialog.showOpenDialog(win, {
       title: '选择下载位置',
       properties: ['openDirectory', 'createDirectory']
     })
-    if (choice.canceled) return ''
+    return choice.canceled ? undefined : choice.filePaths[0]
+  }
+  async function saveFolder(remote: string, parent: string, source: string) {
     async function copy(path: string, parent: string, expected?: string) {
       const dest = join(parent, localName(posix.basename(path)))
       await adb.verifyTarget()
@@ -378,7 +389,6 @@ export function fileTransfers(
       }
       await sourceVersion(adb, path, directory)
     }
-    const parent = choice.filePaths[0]
     const name = localName(posix.basename(remote))
     const dest = join(parent, name)
     const exists = await lstat(dest).catch((error) => {
@@ -405,8 +415,82 @@ export function fileTransfers(
       return '已下载文件夹 ' + name
     } finally {
       for (const finish of group.pending.values()) finish(published)
+      group = undefined
       await rm(stage, { recursive: true, force: true })
     }
+  }
+  async function batch(action: 'delete' | 'download', parent: string, files: FileTarget[]) {
+    if (!Array.isArray(files) || files.length < 2) throw Error('请选择多个文件')
+    const base = remotePath(parent, true)
+    const seen = new Set<string>()
+    const targets = files.map((file) => {
+      if (
+        typeof file?.name !== 'string' ||
+        seen.has(file.name) ||
+        typeof file.dir !== 'boolean' ||
+        !Number.isSafeInteger(file.bytes) ||
+        file.bytes < 0 ||
+        (file.version !== undefined &&
+          (typeof file.version !== 'string' || !versionPattern.test(file.version))) ||
+        (file.sourceVersion !== undefined && typeof file.sourceVersion !== 'string')
+      )
+        throw Error('无效的文件列表')
+      seen.add(file.name)
+      return { ...file, path: child(base, file.name) }
+    })
+    await adb.verifyTarget()
+    const jobs: { name: string; run: () => Promise<string> }[] = []
+    if (action === 'delete') {
+      const labels: string[] = []
+      for (const file of targets) {
+        const item = await prepareRemoval(file.path, file.version)
+        labels.push(item.label)
+        jobs.push({ name: file.name, run: item.run })
+      }
+      const more = labels.length > 10 ? '\n另有 ' + (labels.length - 10) + ' 项' : ''
+      const warning = '永久删除选中的 ' + jobs.length + ' 项？文件夹中的内容也将被删除。'
+      if (!(await confirm(warning + '\n' + labels.slice(0, 10).join('\n') + more))) return null
+    } else {
+      const dest = await chooseDirectory()
+      if (!dest) return null
+      for (const file of targets) {
+        jobs.push({
+          name: file.name,
+          run: async () => {
+            const listed = file.sourceVersion ?? file.version
+            if (file.dir) {
+              await adb.verifyTarget()
+              return saveFolder(file.path, dest, await sourceVersion(adb, file.path, listed))
+            }
+            return save(file.path, join(dest, localName(file.name)), { size: file.bytes, listed })
+          }
+        })
+      }
+    }
+    let done = 0
+    const errors: string[] = []
+    for (const job of jobs) {
+      try {
+        await job.run()
+        done++
+      } catch (error) {
+        errors.push(job.name + '（' + (error instanceof Error ? error.message : String(error)) + '）')
+        if (!adb.isCurrent()) break
+      }
+    }
+    const result = (action === 'delete' ? '已删除 ' : '已下载 ') + done + ' 项'
+    const skipped = jobs.length - done - errors.length
+    if (errors.length)
+      throw Error(
+        result +
+          '，失败 ' +
+          errors.length +
+          ' 项' +
+          (skipped ? '，已中止剩余 ' + skipped + ' 项' : '') +
+          '：' +
+          errors.join('、')
+      )
+    return result
   }
   async function open(remote: string, size?: number, listed?: string) {
     const name = localName(posix.basename(remote))
@@ -514,7 +598,7 @@ export function fileTransfers(
     const localVersion = await downloadVersion(choice.filePath)
     return save(remote, choice.filePath, { localVersion, size, listed: source, apk })
   }
-  return { download, folder, upload, open, exportApk, remove }
+  return { download, folder, upload, open, exportApk, remove, batch }
 }
 function localName(name: string) {
   if (

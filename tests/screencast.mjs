@@ -35,7 +35,8 @@ try {
   const page = await app.firstWindow()
 
   if (!real)
-    await app.evaluate(({ clipboard, dialog }, profile) => {
+    await app.evaluate(({ app, clipboard, dialog }, profile) => {
+      app.setPath('pictures', profile)
       globalThis.castText = ''
       dialog.showMessageBox = async (_win, options) => {
         globalThis.installPrompt = options.detail
@@ -178,6 +179,8 @@ try {
     await cast.getByTitle('保存截图').click()
     await cast.getByText('截图已保存').waitFor({ timeout: 5000 })
     assert.equal((await readFile(join(profile, 'saved.png'))).readUInt32BE(16), 160)
+    const [shot] = await page.evaluate(() => window.desktop.adb.run('', 'captureHistory'))
+    assert.ok(shot.kind === 'image' && shot.saved && shot.width === 160)
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('#cast'))
       win.isFocused = () => true
@@ -439,7 +442,7 @@ try {
       dialog.showSaveDialog = async () => ({ canceled: true })
     })
     await page.getByTitle('停止录屏').click()
-    await page.getByText('带声音录屏已保留在「概览 → 本地录屏」').waitFor({ timeout: 5000 })
+    await page.getByText('带声音录屏已保留在「概览 → 媒体记录」').waitFor({ timeout: 5000 })
     const retained = await page.evaluate(() => window.desktop.adb.run('', 'recordings'))
     assert.equal(retained.length, 3)
     assert.ok(retained[2].audio && !retained[2].saved)

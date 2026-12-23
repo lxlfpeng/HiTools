@@ -127,18 +127,28 @@ function Detail({ selected, box }: { selected?: Element; box?: Box }) {
   )
 }
 const settingsKey = 'adb.layout.options'
+const defaultWeights = [35, 40, 25]
+
+function paneWeights(weights: unknown, version?: number): number[] {
+  if (!Array.isArray(weights) || weights.length !== 3 || !weights.every((n) => Number.isFinite(n) && n > 0))
+    return defaultWeights
+  if (version === 2) return weights
+
+  // Older versions stored tree, screenshot, attributes, including the untouched default.
+  const [tree, screen, attrs] = weights
+  return tree === 30 && screen === 70 && attrs === 30 ? defaultWeights : [screen, tree, attrs]
+}
+
 function preferences() {
   try {
     const p = JSON.parse(localStorage.getItem(settingsKey) || '{}')
-    const weights =
-      Array.isArray(p.weights) &&
-      p.weights.length === 3 &&
-      p.weights.every((n: number) => Number.isFinite(n) && n > 0)
-        ? (p.weights as number[])
-        : [30, 70, 30]
-    return { border: p.border !== false, attribute: p.attribute === true, weights }
+    return {
+      border: p.border !== false,
+      attribute: p.attribute === true,
+      weights: paneWeights(p.weights, p.version)
+    }
   } catch {
-    return { border: true, attribute: false, weights: [30, 70, 30] }
+    return { border: true, attribute: false, weights: defaultWeights }
   }
 }
 
@@ -176,7 +186,7 @@ export function Inspector({
     return el
   }, [image])
   useEffect(() => {
-    localStorage.setItem(settingsKey, JSON.stringify(prefs))
+    localStorage.setItem(settingsKey, JSON.stringify({ ...prefs, version: 2 }))
   }, [prefs])
   useEffect(() => {
     search('')
@@ -274,7 +284,16 @@ export function Inspector({
       </div>
       <div className="device-panes">
         <Split onResize={(weights) => set((old) => ({ ...old, weights }))}>
-          <Pane minSize={200} weight={prefs.weights[0]} className="inspect-tree">
+          <Pane minSize={150} weight={prefs.weights[0]} className="capture-view">
+            <LunaImageViewer
+              theme={theme}
+              image={canvas}
+              onCreate={(v) => {
+                viewer.current = v
+              }}
+            />
+          </Pane>
+          <Pane minSize={200} weight={prefs.weights[1]} className="inspect-tree">
             {!hierarchy ? (
               <div className="inspect-status" role="status">
                 {treeStatus}
@@ -320,15 +339,6 @@ export function Inspector({
                 <div className="inspect-path">{path ? <CopyValue value={path} /> : '未选择组件'}</div>
               </>
             )}
-          </Pane>
-          <Pane minSize={150} weight={prefs.weights[1]} className="capture-view">
-            <LunaImageViewer
-              theme={theme}
-              image={canvas}
-              onCreate={(v) => {
-                viewer.current = v
-              }}
-            />
           </Pane>
           <Pane minSize={210} weight={prefs.weights[2]} className="inspect-attrs">
             <Detail selected={current} box={current && hierarchy?.boxes.get(current)} />

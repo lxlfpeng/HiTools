@@ -111,6 +111,7 @@ const desktop: Desktop = {
         ipcRenderer.removeListener('adb:device-list', listener)
       }
     },
+    runFiles: (...args) => ipcRenderer.invoke('adb:files', ...args),
     runPackages: (...args) => ipcRenderer.invoke('adb:packages', ...args),
     installDrop: (serial, user, files) =>
       ipcRenderer.invoke(

@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Eraser, Pause, Play } from 'lucide-react'
 import durationFormat from 'licia/durationFormat'
 import PerformanceMonitor from 'luna-performance-monitor'
 import 'luna-performance-monitor/css'
-import type { Sample } from '../../../../shared/adb'
-import { bridge, reason, useDevice, useAdbTheme } from './common'
+import type { ProcessRow, Sample } from '../../../../shared/adb'
+import { bridge, reason, Target, useDevice, useAdbTheme, useRead, type ProcessLink } from './common'
 import { rates } from './rates'
 import './performance.scss'
 
@@ -80,7 +80,7 @@ function Monitor({ title, value, unit = '', color, theme, running, detail, small
   const valid = Number.isFinite(value)
   const reading = valid ? value + unit : '—'
   // Luna's automatic scale needs a positive maximum even on an idle display.
-  const max = unit === '%' ? 100 : !unit && !value ? 60 : 0
+  const max = unit === '%' ? Math.max(100, value || 0) : !unit && !value ? 60 : 0
   useLayoutEffect(() => {
     const chart = new PerformanceMonitor(root.current!, {
       title,
@@ -121,7 +121,83 @@ function Monitor({ title, value, unit = '', color, theme, running, detail, small
 
 const known = (value: number | undefined, unit: string) => (Number.isFinite(value) ? value + unit : '—')
 
+function ProcessPerformance({ target, close }: { target: ProcessLink; close: () => void }) {
+  const [paused, pause] = useState(false)
+  const [revision, clear] = useState(0)
+  const theme = useAdbTheme()
+  const s = useRead('processes', 'top', 2000, paused)
+  useEffect(() => {
+    pause(false)
+  }, [target])
+  const { row, user } = target
+  const rows = s.data?.user === user ? s.data.rows : []
+  const selected = rows.find((item) => item.identity === row.identity)
+  const group = row.pkg ? rows.filter((item) => item.pkg === row.pkg && item.uid === row.uid) : []
+  const warning = s.error || (s.data && !selected ? '所选进程已退出或身份已变化' : '')
+  function charts(label: string, items: ProcessRow[]) {
+    const options = { theme, running: s.active && !paused && items.length > 0 }
+    const cpu =
+      items.length && items.every((item) => item.cpu != null)
+        ? Number(items.reduce((sum, item) => sum + item.cpu!, 0).toFixed(1))
+        : undefined
+    const rss = items.length
+      ? Number((items.reduce((sum, item) => sum + item.rss, 0) / 1048576).toFixed(2))
+      : undefined
+    return (
+      <>
+        <Monitor {...options} title={label + ' · CPU'} value={cpu} unit="%" color="#52c41a" />
+        <Monitor
+          {...options}
+          title={label + ' · RSS'}
+          value={rss}
+          unit=" MiB"
+          color="#9254de"
+          detail={items.length > 1 ? '各进程驻留内存之和，共享内存可能重复计算' : '驻留内存'}
+        />
+      </>
+    )
+  }
+  return (
+    <div className="device-performance">
+      <div className="device-toolbar">
+        <button className="device-metrics" onClick={close}>
+          返回整机监控
+        </button>
+        <i />
+        <button title={paused ? '继续' : '暂停'} onClick={() => pause(!paused)}>
+          {paused ? <Play /> : <Pause />}
+        </button>
+        <button title="清空曲线" onClick={() => clear((n) => n + 1)}>
+          <Eraser />
+        </button>
+        {warning && (
+          <span className="error" role="alert" title={warning}>
+            {warning}
+          </span>
+        )}
+      </div>
+      <div className="performance-charts" key={revision}>
+        {charts(row.name + ' · PID ' + row.pid, selected ? [selected] : [])}
+        {row.pkg && charts(row.pkg + ' · 应用合计（' + group.length + ' 个进程）', group)}
+      </div>
+    </div>
+  )
+}
+
 export function Performance() {
+  const { link } = useContext(Target)
+  const [target, setTarget] = useState(link)
+  useLayoutEffect(() => {
+    if (link) setTarget(link)
+  }, [link])
+  return target ? (
+    <ProcessPerformance key={target.row.identity} target={target} close={() => setTarget(undefined)} />
+  ) : (
+    <DevicePerformance />
+  )
+}
+
+function DevicePerformance() {
   const { serial, active } = useDevice()
   const [paused, pause] = useState(false)
   const [revision, clear] = useState(0)

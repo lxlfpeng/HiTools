@@ -7,6 +7,11 @@
     button {
       flex: none;
     }
+    button.device-metrics {
+      width: auto;
+      padding-inline: 8px;
+      border: 1px solid var(--luna-color-border);
+    }
     .error {
       overflow: hidden;
       text-overflow: ellipsis;

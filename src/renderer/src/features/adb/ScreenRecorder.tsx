@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Circle, Square } from 'lucide-react'
+import { OverviewIcon } from './OverviewIcon'
 import type { RecordSettings } from '../../../../shared/adb'
 import { FlatDialog } from '../../components/FlatDialog'
-import type { RecordingLibrary } from './LocalRecordings'
+import type { CaptureLibrary } from './CaptureHistory'
 import { bridge, reason, type useDevice } from './common'
 
 const defaults: RecordSettings = { size: 0, bitrate: 4, seconds: 180, touches: false }
@@ -54,7 +54,7 @@ function Settings({ value, close }: { value: RecordSettings; close: (settings?: 
         </label>
         <p>
           录制无声
-          MP4，请保持设备亮屏和方向不变。切换标签页或达到时长上限时自动停止。断开设备后可在「本地录屏」中保存视频。
+          MP4，请保持设备亮屏和方向不变。切换标签页或达到时长上限时自动停止。断开设备后可在「媒体记录」中保存视频。
         </p>
       </div>
     </FlatDialog>
@@ -73,39 +73,15 @@ function Timer() {
   )
 }
 
-// Only retire a previous recording after Chromium decodes the first frame.
-async function playable(url: string) {
-  const video = document.createElement('video')
-  try {
-    return await new Promise<boolean>((resolve) => {
-      const timer = window.setTimeout(() => resolve(false), 8000)
-      video.onloadeddata = () => {
-        clearTimeout(timer)
-        resolve(video.videoWidth > 0 && video.videoHeight > 0)
-      }
-      video.onerror = () => {
-        clearTimeout(timer)
-        resolve(false)
-      }
-      video.preload = 'auto'
-      video.src = url
-    })
-  } finally {
-    video.removeAttribute('src')
-    video.load()
-  }
-}
-
 export function useScreenRecorder(
   device: ReturnType<typeof useDevice>,
-  library: RecordingLibrary,
+  library: CaptureLibrary,
   busy: boolean
 ) {
   const { serial, active } = device
-  const clip = library.current
   const preview = useRef(false)
   const [settings, setSettings] = useState(defaults)
-  const [dialog, show] = useState<'settings' | 'replace'>()
+  const [dialog, show] = useState<'settings'>()
   const [phase, setPhase] = useState<Phase>()
   const cancelled = useRef<string | null>(null)
   const [touchesUnavailable, warnTouches] = useState(false)
@@ -159,18 +135,10 @@ export function useScreenRecorder(
       }
       if (current.current !== id) return
       if (result.unverified) {
-        fail('未能确认设备身份，录屏已保留，请在「本地录屏」中核对。')
+        fail('未能确认设备身份，录屏已保留，请在「媒体记录」中核对。')
         return
       }
-      if (clip) {
-        if (!(await playable(result.url))) {
-          fail('新视频无法解码，已保留上一段录屏。新视频可在「本地录屏」中查看。')
-          return
-        }
-        if (current.current !== id) return
-        await bridge.run(serial, 'replaceRecording', clip.url, result.url)
-      }
-      if (current.current === id && preview.current) library.select(result.url)
+      if (current.current === id && preview.current) library.open(result.url)
     } catch (e) {
       if (current.current === id) fail(reason(e))
     } finally {
@@ -200,12 +168,16 @@ export function useScreenRecorder(
         disabled={finishing}
         onClick={() => stop(phase === 'starting')}
       >
-        <Square fill="currentColor" />
-        {phase === 'recording' ? <Timer /> : label}
+        <span className="recording-pill">{phase === 'recording' ? <Timer /> : label}</span>
       </button>
     ) : (
-      <button title="录屏" disabled={busy || device.busy} onClick={() => show('settings')}>
-        <Circle className="record-dot" fill="currentColor" />
+      <button
+        className="start-record"
+        title="录屏"
+        disabled={busy || device.busy}
+        onClick={() => show('settings')}
+      >
+        <OverviewIcon name="record" />
       </button>
     ),
     feedback: error ? (
@@ -225,14 +197,9 @@ export function useScreenRecorder(
           close={(value) => {
             if (!value) return show(undefined)
             setSettings(value)
-            if (clip && !clip.saved) show('replace')
-            else void start(value)
+            void start(value)
           }}
         />
-      ) : dialog === 'replace' ? (
-        <FlatDialog title="重新录屏？" onCancel={() => show(undefined)} onOk={() => void start(settings)}>
-          上一次录屏尚未保存。新录屏完成后将替换该视频。
-        </FlatDialog>
       ) : null
   }
 }

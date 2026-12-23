@@ -9,8 +9,8 @@ import { readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { stableCastIdentity, defaults, serverArgs, type CastSettings } from '../../../shared/screencast'
 import { isPng } from '../client'
-import { recordCast, saveRecording, stopRecording } from '../recording'
-import { savePng } from '../media'
+import { recordCast, stopRecording } from '../recording'
+import { saveCapture } from '../captureLibrary'
 import type { ResolveCast } from './session'
 import { groupControls } from './group'
 import { connect } from './session'
@@ -262,7 +262,7 @@ export function castWindows(dex: string, notifyLibrary: () => void) {
       }
       if (action === 'png' && typeof data === 'string' && data.length < 64000000) {
         const bytes = Buffer.from(data.replace(/^data:image\/png;base64,/, ''), 'base64')
-        if (isPng(bytes)) return savePng(win, bytes)
+        if (isPng(bytes)) return saveCapture(win, serial, '', bytes).finally(notifyLibrary)
       }
       if (action !== 'record' || recording || !end) throw Error('无效的录制请求')
       const id = scope || randomUUID()
@@ -275,11 +275,11 @@ export function castWindows(dex: string, notifyLibrary: () => void) {
         const { clip, reason } = await recordCast(win, adb, serial, id, session.capture, withAudio, sessionId)
         notifyLibrary()
         if (closed || win.isDestroyed()) return ''
-        const savedFile = await saveRecording(win, serial, clip.url)
+        const savedFile = await saveCapture(win, serial, clip.url)
         if (reason)
-          return reason + (savedFile ? ' · 已保存部分录屏' : ' · 部分录屏已保留在「概览 → 本地录屏」')
+          return reason + (savedFile ? ' · 已保存部分录屏' : ' · 部分录屏已保留在「概览 → 媒体记录」')
         return (
-          (withAudio ? '带声音录屏' : '无声录屏') + (savedFile ? '已保存' : '已保留在「概览 → 本地录屏」')
+          (withAudio ? '带声音录屏' : '无声录屏') + (savedFile ? '已保存' : '已保留在「概览 → 媒体记录」')
         )
       } finally {
         recording = undefined

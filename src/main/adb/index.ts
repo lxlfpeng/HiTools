@@ -23,38 +23,31 @@ import {
 import { createHash } from 'node:crypto'
 import { apkVersions } from './apkTransfer'
 import { analysisReader } from './apkReader'
-import { applyPackageAction, clearCachedUsage, runPackageBatch } from './packageActions'
+import { processInfo, signalAccess } from './processActions'
+import { applyPackageAction, clearCachedUsage, launcher, runPackageBatch } from './packageActions'
 import { packageService } from './apps'
-import { recordScreen, stopRecording, saveRecording, recordingInProgress } from './recording'
+import { recordScreen, stopRecording, recordingInProgress } from './recording'
+import { closeMedia, installMedia, mediaUrl } from './media'
 import {
-  savePng,
-  closeMedia,
-  installMedia,
-  mediaUrl,
+  captureHistory,
   recordings,
-  savingRecording,
-  replaceRecording
-} from './media'
+  retainScreenshot,
+  revealCapture,
+  saveCapture,
+  savingCapture
+} from './captureLibrary'
 import { cliStream, deviceShell, verifiedStream, type Stream } from './streams'
 import { stableCastIdentity } from '../../shared/screencast'
 import { installApks } from './install'
 import { castWindows } from './screencast/window'
 import { createDeviceManager, deviceInfo, wirelessMode } from './deviceManager'
+import { overview, overviewCommand } from './deviceOverview'
 import { openAdbCli, rootMode } from './overview'
-import {
-  child,
-  devices,
-  overview,
-  overviewCommand,
-  packageId,
-  processes,
-  quote,
-  remotePath,
-  topCommand
-} from './protocol'
+import { child, devices, packageId, processes, quote, remotePath, topCommand } from './protocol'
 import { client, deviceAt, isPng, run } from './client'
 import type {
   AdbAction,
+  FileTarget,
   AdbProgram,
   InstalledApp,
   AdbResults,
@@ -131,7 +124,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     return inventory?.user === user ? inventory.packages : undefined
   }
   const casts = castWindows(dex, () =>
-    getWindow()?.webContents.send('adb:recording', { state: 'library', clips: recordings() })
+    getWindow()?.webContents.send('adb:recording', { state: 'library', clips: captureHistory() })
   )
   const streams = new Map<string, Stream & { serial: string }>()
   const apkReader = analysisReader()
@@ -195,15 +188,15 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     closeMedia(undefined, undefined, true)
   })
   function canCloseOwner(win: BrowserWindow) {
-    if (savingRecording()) {
-      dialog.showMessageBoxSync(win, { message: '正在保存录屏，请稍后再关闭窗口。' })
+    if (savingCapture()) {
+      dialog.showMessageBoxSync(win, { message: '正在保存文件，请稍后再关闭窗口。' })
       return false
     }
     if (!recordingInProgress() && !recordings().some((clip) => !clip.saved)) return true
     const result = dialog.showMessageBoxSync(win, {
       type: 'warning',
       message: '放弃录屏并关闭窗口？',
-      detail: '正在录制和尚未保存的视频将丢失。可以取消关闭，先到「概览 → 本地录屏」中保存。',
+      detail: '正在录制和尚未保存的视频将丢失。可以取消关闭，先到「概览 → 媒体记录」中保存。',
       buttons: ['取消', '放弃并关闭'],
       defaultId: 0,
       cancelId: 0
@@ -336,6 +329,21 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     return transfers.exportApk(paths, info, user, folder)
   }
 
+  function deviceConfirmation(win: BrowserWindow, serial: string) {
+    const session = states.get(serial)
+    return async (message: string, user?: string) => {
+      const answer = await dialog.showMessageBox(win, {
+        type: 'warning',
+        message,
+        detail: '设备  ' + serial + (user ? '　Android 用户 ' + user : ''),
+        buttons: ['继续', '取消'],
+        cancelId: 1,
+        defaultId: 1
+      })
+      return answer.response === 0 && states.get(serial) === session
+    }
+  }
+
   async function request(
     win: BrowserWindow,
     serial: string,
@@ -462,22 +470,22 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     }
     if (action === 'revealDownload') return revealDownload(serial, arg)
     if (action === 'recordings') return recordings()
+    if (action === 'captureHistory') return captureHistory()
+    if (action === 'revealCapture') return revealCapture(serial, arg)
     const notifyLibrary = () => {
-      if (!win.isDestroyed()) win.webContents.send('adb:recording', { state: 'library', clips: recordings() })
+      if (!win.isDestroyed())
+        win.webContents.send('adb:recording', { state: 'library', clips: captureHistory() })
     }
     if (action === 'closeMedia') {
       closeMedia(arg, serial)
       if (arg.startsWith('hitools-media://recording/')) notifyLibrary()
       return ''
     }
-    if (action === 'replaceRecording') {
-      replaceRecording(serial, arg, value)
-      notifyLibrary()
-      return
-    }
     if (action === 'stopRecording') return stopRecording(serial, arg, value === 'cancel')
-    if (action === 'saveRecording') return saveRecording(win, serial, arg).finally(notifyLibrary)
+    if (action === 'saveRecording' || action === 'saveCapture')
+      return saveCapture(win, serial, arg).finally(notifyLibrary)
     const session = states.get(serial)
+    const confirm = deviceConfirmation(win, serial)
     const opening = action === 'openCast' || action === 'openEmbedded'
     const adb = target(serial, action === 'install' || opening)
     if (opening) {
@@ -524,17 +532,6 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     // Transport IDs can be reused before the next device scan. Local-only
     // operations need no probe. Key and font commands verify in mutationShell.
     if (!['transfers', 'savePng', 'copyPng', 'key', 'font'].includes(action)) await adb.verifyTarget()
-    async function confirm(message: string, user?: string) {
-      const answer = await dialog.showMessageBox(win, {
-        type: 'warning',
-        message,
-        detail: '设备  ' + serial + (user ? '　Android 用户 ' + user : ''),
-        buttons: ['继续', '取消'],
-        cancelId: 1,
-        defaultId: 1
-      })
-      return answer.response === 0 && states.get(serial) === session
-    }
     const transfers = fileTransfers(win, serial, adb, confirm)
     async function processList(user: string, monitor = false) {
       const owners = adb.shell('pm list packages -U --user ' + user).catch(() => '')
@@ -590,7 +587,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
         return result
       }
       case 'overview':
-        return overview(await adb.shell(overviewCommand))
+        return overview(await adb.shell(overviewCommand), serial)
       case 'key':
         if (!['3', '4', '19', '20', '21', '22', '23', '24', '25', '26', '187'].includes(arg))
           throw Error('不支持的按键')
@@ -818,7 +815,49 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
         await adb.checkUser(value)
         return applyPackageAction(adb, action, value, arg)
       }
-      case 'stopProcess':
+      case 'processInfo':
+      case 'launchProcess':
+      case 'restartProcess':
+      case 'endProcess':
+      case 'stopProcess': {
+        const user = value
+        async function selectedProcess() {
+          await adb.checkUser(user)
+          const row = (await processList(user)).find((p) => p.identity === arg)
+          if (!row) throw Error('进程已退出或归属已变化，请刷新进程列表')
+          return row
+        }
+        const row = await selectedProcess()
+        if (action === 'processInfo') return processInfo(adb, user, row)
+        const pkg = row.pkg
+        if (!pkg) throw Error('无法核实进程所属应用')
+        if (action === 'launchProcess') return applyPackageAction(adb, 'launch', user, pkg)
+        const restart = action === 'restartProcess'
+        const signal = action === 'endProcess' ? await signalAccess(adb, user, row) : undefined
+        if (action === 'endProcess' && !signal) throw Error('无权结束此进程或无法核实进程启动时间')
+        const warning = signal
+          ? '仅向 ' + row.name + '（PID ' + row.pid + '）发送结束信号？应用可能自动重启此进程。'
+          : (restart ? '重启 ' : '强制停止 ') + pkg + '？这将停止该应用的所有进程。'
+        const system = cachedPackages(serial, user)?.get(pkg)?.system
+        if (!(await confirm(warning + (system ? '这是系统应用，操作可能影响设备正常运行。' : ''), user)))
+          return ''
+        if (restart && !(await launcher(adb, user, pkg)))
+          throw Error('此应用没有可启动的桌面入口，已取消重启')
+        if ((await selectedProcess()).pkg !== pkg) throw Error('进程归属已变化，请刷新进程列表')
+        await adb.checkUser(user)
+        if (signal) {
+          await adb.packageShell(signal, user)
+          return '已向 PID ' + row.pid + ' 发送结束信号'
+        }
+        const result = await applyPackageAction(adb, 'stop', user, pkg)
+        if (!restart) return result
+        try {
+          await adb.checkUser(user)
+          return await applyPackageAction(adb, 'launch', user, pkg)
+        } catch (error) {
+          throw Error('应用已停止，但启动失败。' + String(error))
+        }
+      }
       case 'stop':
       case 'clear':
       case 'uninstall':
@@ -826,14 +865,9 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       case 'enable':
       case 'disable': {
         const user = value
-        const command = action === 'stopProcess' ? 'stop' : action
-        async function processOwner() {
-          const row = (await processList(user)).find((p) => p.identity === arg)
-          if (!row?.pkg) throw Error('进程已退出或归属已变化，请刷新进程列表')
-          return row.pkg
-        }
+        const command = action
         await adb.checkUser(user)
-        const pkg = action === 'stopProcess' ? await processOwner() : arg
+        const pkg = arg
         assertPackage(pkg)
         const warning = {
           clear: '清空应用数据',
@@ -852,8 +886,6 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
             ))
           )
             return ''
-          if (action === 'stopProcess' && (await processOwner()) !== pkg)
-            throw Error('进程归属已变化，请刷新进程列表')
           await adb.checkUser(user)
         }
         if (command === 'enable' || command === 'disable' || command === 'thaw')
@@ -883,8 +915,15 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
         return adb.sample()
       case 'layout':
         return adb.layout(dex)
-      case 'screenshot':
-        return adb.capture(arg === 'layout')
+      case 'screenshot': {
+        const result = await adb.capture(arg === 'layout')
+        if (arg !== 'history' || win !== getWindow() || win.isDestroyed()) return result
+        const bytes = Buffer.from(result.image.split(',')[1], 'base64')
+        if (bytes.length < 24) throw Error('截图数据不完整')
+        const historyUrl = retainScreenshot(serial, bytes)
+        notifyLibrary()
+        return { ...result, historyUrl }
+      }
       case 'copyPng':
       case 'savePng': {
         const bytes = Buffer.from(arg.replace(/^data:image\/png;base64,/, ''), 'base64')
@@ -896,7 +935,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
           ])
           return '截图已复制'
         }
-        return savePng(win, bytes)
+        return saveCapture(win, serial, value, bytes).finally(notifyLibrary)
       }
       case 'clearLogs':
         if (!(await confirm('清空设备日志缓冲区？'))) return ''
@@ -931,6 +970,21 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
       scanReader.cancel(id)
     }
   })
+  ipcMain.handle(
+    'adb:files',
+    (e, serial: string, action: 'download' | 'delete', path: string, files: FileTarget[]) => {
+      const win = valid(e)
+      if (
+        !win ||
+        typeof serial !== 'string' ||
+        typeof path !== 'string' ||
+        !['delete', 'download'].includes(action)
+      )
+        throw Error('无效的文件操作')
+      const adb = target(serial, true)
+      return fileTransfers(win, serial, adb, deviceConfirmation(win, serial)).batch(action, path, files)
+    }
+  )
   ipcMain.handle('adb:packages', (e, serial: string, user: string, action: PackageAction, ids: string[]) => {
     const win = valid(e)
     const inventory = cachedPackages(serial, user)

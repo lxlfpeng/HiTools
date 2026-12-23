@@ -53,6 +53,7 @@ async function setup(t, marker, seed) {
   const page = await app.firstWindow()
   await app.evaluate(({ app, clipboard, dialog }, profile) => {
     app.setPath('temp', profile)
+    app.setPath('pictures', profile)
     globalThis.castText = ''
     clipboard.readText = async () => globalThis.castText
     clipboard.writeText = async (text) => {

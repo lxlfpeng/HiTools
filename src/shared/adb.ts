@@ -23,6 +23,7 @@ export interface Entry {
   mode: number
   thumbnail?: string
 }
+export type FileTarget = Pick<Entry, 'name' | 'dir' | 'bytes' | 'version' | 'sourceVersion'>
 export interface Package {
   id: string
   partial?: boolean
@@ -47,6 +48,7 @@ export interface Package {
 }
 export interface ProcessRow {
   identity: string
+  uid?: string
   pid: number
   user: string
   rss: number
@@ -73,6 +75,7 @@ export interface Sample {
   frames?: number
 }
 export interface Capture {
+  historyUrl?: string
   image: string
   display?: { width?: number; height?: number; rotation?: number }
 }
@@ -82,22 +85,27 @@ export interface RecordSettings {
   seconds: number
   touches: boolean
 }
-export interface Recording {
-  warning?: string
-  audio?: boolean
+interface CaptureInfo {
   serial: string
-  sessionId?: number
+  createdAt: number
   saved: boolean
-  unverified: boolean
-  selected: boolean
+  fileName?: string
   url: string
   size: number
   width: number
   height: number
 }
+export interface Recording extends CaptureInfo {
+  kind: 'video'
+  warning?: string
+  audio?: boolean
+  sessionId?: number
+  unverified: boolean
+}
+export type CaptureItem = Recording | (CaptureInfo & { kind: 'image' })
 export type RecordEvent =
   | { state: 'restoreFailed'; serial: string }
-  | { state: 'library'; clips: Recording[] }
+  | { state: 'library'; clips: CaptureItem[] }
   | {
       id: string
       state: 'recording' | 'receiving'
@@ -136,7 +144,7 @@ export interface AdbResults {
   openAdbCli: string
   restartAdb: string
   rootMode: string
-  overview: Record<string, string>
+  overview: import('./adbOverview').DeviceOverview
   key: string
   font: string
   ports: string[]
@@ -171,6 +179,17 @@ export interface AdbResults {
   install: string | PackageResult
   launch: string
   thaw: string
+  processInfo: {
+    threads?: number
+    parent?: number
+    state?: string
+    path?: string
+    canLaunch: boolean
+    canEnd: boolean
+  }
+  launchProcess: string
+  restartProcess: string
+  endProcess: string
   stopProcess: string
   stop: string
   enable: string
@@ -183,7 +202,9 @@ export interface AdbResults {
   layout: string
   screenshot: Capture
   recordings: Recording[]
-  replaceRecording: void
+  captureHistory: CaptureItem[]
+  saveCapture: string
+  revealCapture: void
   recordScreen: Recording
   stopRecording: void
   saveRecording: string
@@ -261,6 +282,12 @@ export interface AdbBridge {
   onManagerTheme: (receive: (theme: import('./settings').Theme) => void) => () => void
   onManager: (receive: (event: ManagerEvent) => void) => () => void
   onDevices: (receive: (list: DeviceList) => void) => () => void
+  runFiles: (
+    serial: string,
+    action: 'download' | 'delete',
+    path: string,
+    files: FileTarget[]
+  ) => Promise<string | null>
   runPackages: (
     serial: string,
     user: string,

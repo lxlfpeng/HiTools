@@ -296,7 +296,7 @@ case "$1" in
           fi
           echo "END $owner"
         done ;;
-      'cmd package resolve-activity '*) echo "${3##* }/.Main" ;;
+      'cmd package resolve-activity '*) if [ -e no-launcher ]; then echo 'No activity found'; else echo "${3##* }/.Main"; fi ;;
       'am start '*) echo "$3" >> mutations
         if [ -e freeze-list ] && [ ! -e ignore-change ]; then
           case "$3" in *dev.a/.Main*) echo true > dev.a.state; echo '[]' > freeze-list ;; esac
@@ -326,6 +326,14 @@ case "$1" in
         elif [ -f updated-path ]; then echo 'package:/data/app/updated/base.apk'
         else echo 'package:/data/app/dev.a/base.apk'; fi ;;
       'stat -Lc %s '*/base.apk*) echo 10 ;;
+      'cat /proc/42/status') printf 'State: S (sleeping)\nPPid: 12\nThreads: 18\n' ;;
+      "cd '/data/data/dev.a' && [ -r . ] && [ -x . ] && echo readable") echo readable ;;
+      'kill -0 42 || exit 1; '*) echo 123456 ;;
+      'stat=$(cat /proc/42/stat)'*'kill -TERM 42')
+        case "$3" in
+          *"= '123456' ]"*) echo 'kill -TERM 42' >> mutations ;;
+          *) exit 1 ;;
+        esac ;;
       'top -b '*) if [ -f top ]; then cat top; else exit 1; fi ;;
       'top -n 1') exit 1 ;;
       'ps -A '*) if [ -f ps ]; then cat ps; else printf '1 10001 u0_a1 10 00:00:00 dev.a\n2 1010001 u10_a1 10 00:00:00 dev.a\n'; fi ;;
@@ -362,7 +370,34 @@ case "$1" in
       'input keyevent '*) echo "$3" >> mutations ;;
       'getprop;'*)
         if [ -e rooted ]; then aid=0; else aid=2000; fi
-        printf '[ro.product.model]: [Review Phone]\n__HITOOLS__1080x2160__HITOOLS__440__HITOOLS__1.0__HITOOLS__5.1__HITOOLS__8__HITOOLS__/dev/data 10000 5000__HITOOLS__inet 192.168.0.3/24__HITOOLS__MemTotal: 500 kB\nMemAvailable: 250 kB\n__HITOOLS__level: 80\n__HITOOLS__5000 0__HITOOLS__%s\n' "$aid" ;;
+        cat <<EOF
+[ro.product.model]: [Review Phone]
+[ro.build.fingerprint]: [review/phone/test:15/release/123456789:user/release-keys]
+__HITOOLS_size__
+Physical size: 1080x2160
+__HITOOLS_density__
+Physical density: 440
+__HITOOLS_system__
+font_scale=1.0
+__HITOOLS_kernel__
+5.1
+__HITOOLS_cores__
+8
+__HITOOLS_storage__
+/dev/data 10485760 5242880 5242880 50% /data
+__HITOOLS_ip__
+inet 192.168.0.3/24
+__HITOOLS_mem__
+MemTotal: 4194304 kB
+MemAvailable: 2097152 kB
+__HITOOLS_battery__
+level: 80
+__HITOOLS_uptime__
+5000 0
+__HITOOLS_uid__
+$aid
+EOF
+        ;;
       *) echo "unexpected fixture command: $3" >&2; exit 2 ;;
     esac ;;
   *) exit 2 ;;

@@ -1,8 +1,6 @@
-import type { Recording } from '../../shared/adb'
-import { protocol, dialog, type BrowserWindow } from 'electron'
-import { atomicWrite } from '../atomic'
+import { protocol } from 'electron'
+import { captureEntry, closeCaptures, openCapture } from './captureLibrary'
 import { randomUUID } from 'node:crypto'
-import { createReadStream, unlinkSync } from 'node:fs'
 import { extname } from 'node:path'
 import { Readable } from 'node:stream'
 import { once } from 'node:events'
@@ -39,71 +37,18 @@ type Lease = {
   size: number
   mime: string
   stop: Set<() => void>
-} & (
-  | { local: true; clip: Recording; saving: boolean }
-  | { local?: false; adb: ReturnType<typeof client>; version: string }
-)
+  adb: ReturnType<typeof client>
+  version: string
+}
 const leases = new Map<string, Lease>()
-// A device reset only expires remote previews. Local recordings remain
-// accessible until explicitly replaced/discarded or the owner closes.
 export function closeMedia(url?: string, serial?: string, closing = false) {
+  closeCaptures(url, serial, closing)
   for (const [id, lease] of leases) {
     if (url !== undefined && url !== id) continue
     if (serial !== undefined && serial !== lease.serial) continue
-    if (lease.local && !closing && (!url || lease.saving)) continue
     leases.delete(id)
     for (const cancel of lease.stop) cancel()
-    if (lease.local) {
-      try {
-        unlinkSync(lease.path)
-      } catch {
-        /* Already removed. */
-      }
-    }
   }
-}
-export function recordings() {
-  return Array.from(leases.values()).flatMap((item) => (item.local ? [item.clip] : []))
-}
-export function retainRecording(path: string, data: Omit<Recording, 'url' | 'saved' | 'selected'>) {
-  const url = 'hitools-media://recording/' + randomUUID()
-  const selected = !data.unverified && !recordings().some((c) => c.sessionId === data.sessionId && c.selected)
-  const clip = { ...data, url, saved: false, selected }
-  leases.set(url, {
-    serial: data.serial,
-    local: true,
-    clip,
-    saving: false,
-    path,
-    size: data.size,
-    mime: 'video/mp4',
-    stop: new Set()
-  })
-  return clip
-}
-export function savingRecording() {
-  return Array.from(leases.values()).some((item) => item.local && item.saving)
-}
-export function recordingFile(serial: string, url: string) {
-  const item = leases.get(url)
-  if (!item?.local || item.serial !== serial) throw Error('录屏已失效')
-  return item
-}
-// Promote exactly the candidate that passed decoding. A previous failed
-// preview may still be recoverable with another player, so leave it detached.
-export function replaceRecording(serial: string, previous: string, candidate: string) {
-  const old = recordingFile(serial, previous)
-  const next = recordingFile(serial, candidate)
-  if (
-    !old.clip.selected ||
-    old.saving ||
-    next.clip.selected ||
-    next.clip.unverified ||
-    old.clip.sessionId !== next.clip.sessionId
-  )
-    throw Error('录屏状态已变化，请在本地录屏中查看')
-  next.clip.selected = true
-  closeMedia(previous, serial)
 }
 export async function mediaUrl(
   adb: ReturnType<typeof client>,
@@ -112,7 +57,7 @@ export async function mediaUrl(
   listed?: string
 ) {
   const mime = formats[extname(path).slice(1).toLowerCase()]
-  if (!mime || leases.size - recordings().length >= 12) throw Error('无法打开此预览')
+  if (!mime || leases.size >= 12) throw Error('无法打开此预览')
   const version = await sourceVersion(adb, path, listed)
   const [mode, bytes] = version.split('\n').at(-1)!.split('|')
   const size = Number(bytes)
@@ -125,10 +70,12 @@ export async function mediaUrl(
 // Opaque, short-lived URLs allow seeking without exposing a filesystem or an HTTP server.
 export function installMedia(online: (serial: string) => boolean) {
   protocol.handle('hitools-media', async (req) => {
+    const local = captureEntry(req.url)
     const item = leases.get(req.url)
-    if (!item || (!item.local && !online(item.serial)) || !['GET', 'HEAD'].includes(req.method))
+    if ((!local && (!item || !online(item.serial))) || !['GET', 'HEAD'].includes(req.method))
       return new Response(null, { status: 404 })
-    const { size, path, mime } = item
+    const size = local ? local.clip.size : item!.size
+    const mime = local ? (local.clip.kind === 'image' ? 'image/png' : 'video/mp4') : item!.mime
     const raw = req.headers.get('range')
     const range = raw?.match(/^bytes=(\d*)-(\d*)$/)
     const start = range && !range[1] ? Math.max(0, size - Number(range[2])) : Number(range?.[1] || 0)
@@ -146,15 +93,22 @@ export function installMedia(online: (serial: string) => boolean) {
     })
     if (range) headers.set('Content-Range', `bytes ${start}-${end}/${size}`)
     const init = { status: range ? 206 : 200, headers }
-    if (item.local) {
+    if (local) {
       if (req.method === 'HEAD') return new Response(null, init)
-      const stream = createReadStream(path, { start, end, signal: req.signal })
+      if (local.image) return new Response(new Uint8Array(local.image.subarray(start, end + 1)), init)
+      const file = await openCapture(local).catch(() => undefined)
+      if (!file || captureEntry(req.url) !== local) {
+        await file?.close()
+        return new Response(null, { status: 410 })
+      }
+      const stream = file.createReadStream({ start, end, signal: req.signal })
       const cancel = () => stream.destroy()
-      item.stop.add(cancel)
-      stream.once('close', () => item.stop.delete(cancel))
+      local.stop.add(cancel)
+      stream.once('close', () => local.stop.delete(cancel))
       return new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>, init)
     }
-    const { adb } = item
+    if (!item) return new Response(null, { status: 404 })
+    const { adb, path } = item
     try {
       await adb.verifyTarget()
     } catch {
@@ -205,14 +159,4 @@ export function installMedia(online: (serial: string) => boolean) {
     }
     return new Response(Readable.toWeb(proc.stdout) as ReadableStream<Uint8Array>, init)
   })
-}
-
-export async function savePng(win: BrowserWindow, bytes: Buffer) {
-  const pick = await dialog.showSaveDialog(win, {
-    defaultPath: 'HiTools-' + Date.now() + '.png',
-    filters: [{ name: 'PNG', extensions: ['png'] }]
-  })
-  if (pick.canceled) return ''
-  await atomicWrite(pick.filePath, (file) => file.writeFile(bytes))
-  return '截图已保存'
 }

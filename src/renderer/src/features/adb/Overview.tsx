@@ -1,15 +1,15 @@
 import { useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import Grid from 'luna-data-grid/react'
 import 'luna-data-grid/css'
 import './overview.scss'
 import {
-  Camera,
   Copy,
-  Terminal,
-  RotateCcw,
-  LockOpen,
-  ArrowDownUp,
-  Gamepad2,
+  Settings,
+  BatteryCharging,
+  Bug,
+  Ellipsis,
+  Pencil,
   RefreshCw,
   ChevronUp,
   ChevronDown,
@@ -26,89 +26,103 @@ import {
   Microchip,
   Monitor
 } from 'lucide-react'
-import { RecordingsButton, type RecordingLibrary } from './LocalRecordings'
+import { overviewGroups, type OverviewField } from '../../../../shared/adbOverview'
+import { OverviewIcon } from './OverviewIcon'
+import { HistoryButton, type CaptureLibrary } from './CaptureHistory'
 import { Screen } from './Screen'
 import { useScreenRecorder } from './ScreenRecorder'
 import { FlatDialog } from '../../components/FlatDialog'
+import { at, Menu, type Popup } from '../../components/widgets'
 import { bridge, FieldDialog, reason, Status, useAdbTheme, useRead } from './common'
 
-const groups = [
-  {
-    title: '设备信息',
-    icon: Smartphone,
-    keys: ['序列号', '品牌', '型号', '设备名', 'Android 版本', 'API 级别', '内核', 'IP 地址']
-  },
-  {
-    title: '硬件与存储',
-    icon: Microchip,
-    keys: ['处理器', 'CPU 架构', '核心数', '内存', '存储', '电量', '运行时间']
-  },
-  { title: '显示', icon: Monitor, keys: ['物理分辨率', '当前分辨率', '屏幕密度', '字体缩放'] }
-]
+const groupIcons = {
+  设备信息: Smartphone,
+  系统信息: Settings,
+  硬件与存储: Microchip,
+  显示信息: Monitor,
+  电池与网络: BatteryCharging,
+  开发与调试: Bug
+}
+
 interface HostControls {
   busy: boolean
-  action: (kind: 'openAdbCli' | 'restartAdb' | 'rootMode') => Promise<void>
+  action: (kind: 'openAdbCli' | 'rootMode') => Promise<void>
 }
-export function HostButtons({ busy, action }: HostControls) {
+export function AdbCliButton({ busy, action }: HostControls) {
   return (
-    <>
-      <button title="ADB 命令行" disabled={busy} onClick={() => action('openAdbCli')}>
-        <Terminal />
-      </button>
-      <button title="重启 ADB 服务" disabled={busy} onClick={() => action('restartAdb')}>
-        <RotateCcw />
-      </button>
-    </>
+    <button title="ADB 命令行" disabled={busy} onClick={() => action('openAdbCli')}>
+      <OverviewIcon name="terminal" />
+    </button>
   )
 }
 
 export interface OverviewControls extends HostControls {
-  library: RecordingLibrary
+  library: CaptureLibrary
 }
 
 export function Overview({ busy, action, library }: OverviewControls) {
   const s = useRead('overview')
   const [modal, show] = useState('')
+  const [popup, menu] = useState<Popup>()
   const recorder = useScreenRecorder(s, library, busy)
   const rooted = s.data?.adbUid === '0'
-  const values: Record<string, string> = { ...s.data, 序列号: s.serial }
+  const locked = busy || s.busy || s.reading
+  const value = (key: OverviewField) => s.data?.[key] || '—'
+  function copy(field?: OverviewField) {
+    const content = field
+      ? value(field)
+      : overviewGroups
+          .map(({ title, keys }) =>
+            ['【' + title + '】', ...keys.map((key) => key + '：' + value(key))].join('\n')
+          )
+          .join('\n\n')
+    void s.perform(async () => {
+      await window.desktop.copyText(content)
+      return '已复制' + (field || '全部设备信息')
+    })
+  }
   return (
     <>
       <div className="adb-bar overview-tools">
-        <HostButtons busy={busy || s.busy} action={action} />
-        <button
-          aria-label="Root 模式"
-          title={rooted ? 'Root 模式已开启' : 'Root 模式'}
-          aria-pressed={rooted}
-          disabled={busy || s.busy || s.reading || rooted}
-          onClick={() => action('rootMode')}
-        >
-          <LockOpen />
-        </button>
-        <button title="端口映射" disabled={busy || recorder.recording} onClick={() => show('port')}>
-          <ArrowDownUp />
-        </button>
-        <button title="遥控器" disabled={busy || recorder.recording} onClick={() => show('remote')}>
-          <Gamepad2 />
-        </button>
-        <i />
+        <AdbCliButton busy={busy || s.busy} action={action} />
         <button title="截图" disabled={busy || recorder.recording} onClick={() => show('screenshot')}>
-          <Camera />
+          <OverviewIcon name="screenshot" />
         </button>
         {recorder.button}
-        <RecordingsButton library={library} disabled={recorder.recording} />
-        <span className="spacer" />
+        <HistoryButton library={library} disabled={recorder.recording} />
         <button
-          className="font-adjust"
-          disabled={busy || s.busy || recorder.recording}
-          onClick={() => show('font')}
+          title="更多操作"
+          aria-haspopup="menu"
+          aria-expanded={!!popup}
+          disabled={locked || recorder.recording}
+          onClick={(e) =>
+            menu(
+              at(e.currentTarget, [
+                { title: '端口映射', run: () => show('port') },
+                { title: '遥控器', run: () => show('remote') },
+                null,
+                {
+                  title: rooted ? 'Root 模式已开启' : 'Root 模式',
+                  disabled: rooted,
+                  run: () => action('rootMode')
+                }
+              ])
+            )
+          }
         >
-          字体缩放
+          <Ellipsis aria-hidden="true" />
         </button>
-        <button title="刷新" disabled={busy || s.busy || s.reading} onClick={s.refresh}>
+        <span className="spacer" />
+        <button title="复制全部设备信息" disabled={locked || !s.data} onClick={() => copy()}>
+          <Copy aria-hidden="true" />
+        </button>
+        <button title="刷新" disabled={locked} onClick={s.refresh}>
           <RefreshCw />
         </button>
       </div>
+      {s.active &&
+        popup &&
+        createPortal(<Menu popup={popup} close={() => menu(undefined)} />, document.querySelector('.shell')!)}
       {recorder.feedback}
       {recorder.dialog}
       {modal === 'screenshot' && (
@@ -120,30 +134,59 @@ export function Overview({ busy, action, library }: OverviewControls) {
       )}
       <div className="adb-scroll">
         <div className="adb-overview">
-          {groups.map(({ title, icon: Icon, keys }) => (
-            <section key={title}>
-              <h3>
-                <Icon size={16} />
-                {title}
-              </h3>
-              {keys.map((key) => (
-                <div key={key}>
-                  <span>{key}</span>
-                  <span>{values[key] || '—'}</span>
-                  <button title={'复制' + key} onClick={() => window.desktop.copyText(values[key] || '')}>
-                    <Copy size={13} />
-                  </button>
-                </div>
-              ))}
-            </section>
-          ))}
+          {overviewGroups.map(({ title, keys }) => {
+            const Icon = groupIcons[title]
+            return (
+              <section key={title}>
+                <h3>
+                  <Icon size={16} />
+                  {title}
+                </h3>
+                {keys.map((key) => {
+                  const text = value(key)
+                  const percent = key === '内存' || key === '内部存储' ? s.data?.usage[key] : undefined
+                  return (
+                    <div key={key}>
+                      <span>{key}</span>
+                      {key === '字体缩放' ? (
+                        <button
+                          className="font-adjust"
+                          title="调整字体缩放"
+                          aria-label="字体缩放"
+                          disabled={locked || recorder.recording}
+                          onClick={() => show('font')}
+                        >
+                          {text}
+                          <Pencil size={12} />
+                        </button>
+                      ) : (
+                        <span className="overview-value" title={text}>
+                          {text}
+                          {percent !== undefined && (
+                            <progress aria-label={key + '使用率'} max={100} value={percent} />
+                          )}
+                        </span>
+                      )}
+                      <button
+                        title={'复制' + key}
+                        disabled={locked || text === '—'}
+                        onClick={() => copy(key)}
+                      >
+                        <Copy size={13} />
+                      </button>
+                    </div>
+                  )
+                })}
+              </section>
+            )
+          })}
         </div>
       </div>
       <Status state={s}>{s.serial}</Status>
       {modal === 'font' && (
         <FieldDialog
           title="字体缩放"
-          initial={values.字体缩放 || '1.0'}
+          initial={value('字体缩放') === '—' ? '1.0' : value('字体缩放')}
           description="设置设备系统字体倍数，范围为 0.5 至 2，默认值为 1。"
           submit={(v) => s.run('font', v, '', true)}
           close={() => show('')}

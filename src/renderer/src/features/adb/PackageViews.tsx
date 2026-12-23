@@ -228,10 +228,28 @@ function toggleSelectedRow(event: MouseEvent) {
   row.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
 }
 
-export function PackageList({ list, select, launch, menu }: ViewProps) {
+export function PackageList({ list, selected, select, launch, menu }: ViewProps) {
   const theme = useApp((s) => (s.prefs.theme === 'system' ? 'auto' : s.prefs.theme))
   const [cols] = useState(columns)
   const data = useMemo(() => list.map(row), [list])
+  const root = useRef<HTMLElement>(null)
+  // Luna throttles row rendering. Wait for the exact linked row to be mounted
+  // before syncing its native selection through the normal click handler.
+  useEffect(() => {
+    if (!root.current || data.length !== 1 || selected[0] !== data[0].packageName) return
+    const label = data[0].label
+    const sync = () => {
+      if (!label.isConnected) return false
+      if (!label.closest('tr.luna-data-grid-selected')) label.click()
+      return true
+    }
+    if (sync()) return
+    const observer = new MutationObserver(() => {
+      if (sync()) observer.disconnect()
+    })
+    observer.observe(root.current, { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [data, selected])
   return (
     <LunaDataGrid
       theme={theme}
@@ -242,6 +260,7 @@ export function PackageList({ list, select, launch, menu }: ViewProps) {
       multiSelections
       headerContextMenu
       onCreate={(grid) => {
+        root.current = grid.container
         grid.fit()
         const observer = new ResizeObserver(() => grid.fit())
         observer.observe(grid.container.parentElement!)

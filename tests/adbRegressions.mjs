@@ -67,6 +67,7 @@ before(async () => {
   page = await app.firstWindow()
   page.setDefaultTimeout(5000)
   panel = page.locator('.adb [role=tabpanel]:visible')
+  await app.evaluate(({ app }, path) => app.setPath('pictures', path), dir)
   await app.evaluate(({ dialog }, path) => {
     dialog.showMessageBoxSync = () => 1
     dialog.showOpenDialog = async (_, opts) => ({
@@ -77,7 +78,7 @@ before(async () => {
   }, file(source))
 })
 beforeEach(async () => {
-  for (const clip of await run('', 'recordings')) await run(clip.serial, 'closeMedia', clip.url)
+  for (const clip of await run('', 'captureHistory')) await run(clip.serial, 'closeMedia', clip.url)
   for (const name of [
     'hold',
     'late-exit',
@@ -136,6 +137,7 @@ beforeEach(async () => {
     'ps',
     'top',
     'no-uid',
+    'no-launcher',
     'slow-scan',
     'slow-owner',
     'wireless',
@@ -166,6 +168,7 @@ beforeEach(async () => {
     localStorage.removeItem('adb.process.onlyPackage')
     localStorage.removeItem('adb.application.layout')
     localStorage.removeItem('adb.application.columns')
+    localStorage.removeItem('adb.layout.options')
   })
   await page.reload()
   await nav('ADB 管理')
@@ -629,27 +632,122 @@ async function captureFixture(width = 360) {
   return xml
 }
 
+const moreItem = (name) => page.getByRole('menuitem', { name, exact: true })
+async function overviewAction(name) {
+  await button('更多操作').click()
+  await moreItem(name).click()
+}
+
+test('overview pairs six groups and copies every field with unabridged values in display order', async () => {
+  await text('Review Phone').waitFor()
+  const groups = panel.locator('.adb-overview section')
+  const headings = ['设备信息', '系统信息', '硬件与存储', '显示信息', '电池与网络', '开发与调试']
+  assert.deepEqual(await groups.locator('h3').allTextContents(), headings)
+  const bounds = await groups.evaluateAll((nodes) => nodes.map((el) => el.getBoundingClientRect().toJSON()))
+  for (const i of [0, 2, 4]) {
+    assert.equal(bounds[i].y, bounds[i + 1].y)
+    assert.ok(bounds[i].right < bounds[i + 1].left)
+  }
+  await app.evaluate(({ clipboard, BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    globalThis.restoreOverviewCopy = [clipboard.writeText, win.isFocused]
+    win.isFocused = () => true
+    clipboard.writeText = async (value) => {
+      globalThis.copiedOverview = value
+    }
+  })
+  try {
+    const copied = () => app.evaluate(() => globalThis.copiedOverview)
+    await button('复制全部设备信息').click()
+    await panel.getByRole('status').getByText('已复制全部设备信息').waitFor()
+    const report = await copied()
+    assert.deepEqual(
+      report.split('\n\n').map((block) => block.split('\n')[0]),
+      headings.map((title) => '【' + title + '】')
+    )
+    assert.equal(
+      report.split('\n').filter((line) => line.includes('：')).length,
+      await groups.locator(':scope > div').count()
+    )
+    assert.match(report, /型号：Review Phone\n/)
+    assert.match(report, /ADB 标识：review\n/)
+    assert.match(report, /字体缩放：1.0/)
+    assert.match(report, /系统指纹：review\/phone\/test:15\/release\/123456789:user\/release-keys/)
+    assert.doesNotMatch(report, /adbUid|__HITOOLS|undefined/)
+    await panel.getByTitle('复制系统指纹').click()
+    await until(async () => (await copied()) === 'review/phone/test:15/release/123456789:user/release-keys')
+  } finally {
+    await app.evaluate(({ clipboard, BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      ;[clipboard.writeText, win.isFocused] = globalThis.restoreOverviewCopy
+    })
+  }
+})
+
 test('overview toolbar opens the remote with all 11 buttons and retains device information', async () => {
   await text('Review Phone').waitFor()
   assert.equal(await page.getByRole('tab', { name: '屏幕', exact: true }).count(), 0)
-  assert.ok(await button('本地录屏').isDisabled())
+  assert.equal(await button('媒体记录').innerText(), '')
   assert.doesNotMatch(await read('commands'), /exec-out screencap/)
   const tools = panel.locator('.overview-tools button')
   assert.deepEqual(await tools.evaluateAll((els) => els.map((el) => el.title || el.innerText)), [
     'ADB 命令行',
-    '重启 ADB 服务',
-    'Root 模式',
-    '端口映射',
-    '遥控器',
     '截图',
     '录屏',
-    '本地录屏',
-    '字体缩放',
+    '媒体记录',
+    '更多操作',
+    '复制全部设备信息',
     '刷新'
   ])
+  const layout = await tools.evaluateAll((buttons) =>
+    buttons.slice(0, 5).map((button) => {
+      const { x, y, width, height } = button.getBoundingClientRect()
+      const svg = button.querySelector('svg').getBoundingClientRect()
+      const frame = button.querySelector('svg rect')?.getBoundingClientRect()
+      return {
+        x,
+        y,
+        width,
+        height,
+        icon: [svg.x - x, svg.y - y, svg.width, svg.height],
+        frame: frame && [frame.x - x, frame.y - y, frame.width, frame.height]
+      }
+    })
+  )
+  assert.ok(layout[0].frame)
+  for (const [index, item] of layout.entries()) {
+    assert.deepEqual(item, {
+      ...layout[0],
+      x: layout[0].x + index * (layout[0].width + 8),
+      frame: index === 4 ? undefined : layout[0].frame
+    })
+  }
+  await button('媒体记录').click()
+  await dialog().getByText('暂无截图或录屏').waitFor()
+  assert.equal(await dialog().locator('img,video').count(), 0)
+  if (process.env.HITOOLS_OVERVIEW_SHOTS)
+    await dialog().screenshot({ path: 'release/capture-empty.png', scale: 'css' })
+  await page.keyboard.press('Escape')
+  await dialog().waitFor({ state: 'hidden' })
+  assert.doesNotMatch(await read('commands'), /exec-out screencap/)
   if (process.env.HITOOLS_OVERVIEW_SHOTS)
     await panel.screenshot({ path: 'release/overview-tools.png', scale: 'css' })
-  await button('遥控器').click()
+  await button('更多操作').click()
+  assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['端口映射', '遥控器', 'Root 模式'])
+  const menu = page.getByRole('menu')
+  assert.notEqual(await menu.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
+  if (process.env.HITOOLS_OVERVIEW_SHOTS)
+    await panel.screenshot({ path: 'release/overview-menu.png', scale: 'css' })
+  await page.keyboard.press('Escape')
+  await menu.waitFor({ state: 'hidden' })
+  if (process.env.HITOOLS_OVERVIEW_SHOTS && (await page.getByTitle('切换到深色').count())) {
+    await page.getByTitle('切换到深色').click()
+    await button('更多操作').click()
+    await panel.screenshot({ path: 'release/overview-menu-dark.png', scale: 'css' })
+    await page.keyboard.press('Escape')
+    await page.getByTitle('切换到浅色').click()
+  }
+  await overviewAction('遥控器')
   await dialog().waitFor()
   if (process.env.HITOOLS_OVERVIEW_SHOTS)
     await dialog().screenshot({ path: 'release/remote-pad.png', scale: 'css' })
@@ -672,12 +770,19 @@ test('overview toolbar opens the remote with all 11 buttons and retains device i
   }
   await assert.rejects(run('review', 'key', '21; echo bad'))
   await page.keyboard.press('Escape')
-  await button('字体缩放').click()
-  assert.equal(await dialog().getByRole('textbox').inputValue(), '1.0')
+  const display = panel.locator('.adb-overview section').filter({ hasText: '显示' })
+  const font = display.getByRole('button', { name: '字体缩放', exact: true })
+  assert.equal(await font.innerText(), '1.0')
+  await font.click()
+  const input = dialog().getByRole('textbox')
+  assert.equal(await input.inputValue(), '1.0')
+  await input.fill('1.25')
+  await input.press('Enter')
+  await until(async () => (await read('mutations')).includes('settings put system font_scale 1.25'))
 })
 
 test('overview ports keep PC and device endpoints correct in both directions', async () => {
-  await button('端口映射').click()
+  await overviewAction('端口映射')
   const dlg = dialog()
   const add = dlg.getByRole('button', { name: '添加' })
   await dlg.getByLabel('本地端口').fill('tcp:8080')
@@ -704,7 +809,7 @@ test('overview ports keep PC and device endpoints correct in both directions', a
   assert.match(cmds, /reverse --remove tcp:9090/)
 })
 
-test('overview controls confirm restart and root, handle a production refusal and verify uid', async () => {
+test('overview menu handles root refusal and verifies uid after confirmation', async () => {
   await text('Review Phone').waitFor()
   await app.evaluate(({ dialog }) => {
     dialog.showMessageBox = async () => ({ response: 1 })
@@ -719,18 +824,17 @@ test('overview controls confirm restart and root, handle a production refusal an
     })
   }
   await write('no-root')
-  await button('Root 模式').click()
+  await overviewAction('Root 模式')
   await page.getByText(/此设备不支持 ADB Root 模式/).waitFor()
   await rm(file('no-root'))
-  await button('Root 模式').click()
-  await panel.getByTitle('Root 模式已开启').waitFor()
-  assert.ok(await button('Root 模式').isDisabled())
-  await button('重启 ADB 服务').click()
-  await page.getByText(/本机 ADB 服务已重启/).waitFor()
+  await overviewAction('Root 模式')
   await text('Review Phone').waitFor()
-  assert.match(await read('commands'), /kill-server\nstart-server/)
+  await button('更多操作').click()
+  assert.ok(await moreItem('Root 模式已开启').isDisabled())
+  await page.keyboard.press('Escape')
   await page.getByLabel('选择设备').selectOption('192.168.0.2:5555')
-  assert.ok(await page.getByTitle('重启 ADB 服务').isEnabled())
+  await page.getByTitle('ADB 命令行').waitFor()
+  assert.equal(await page.getByTitle('重启 ADB 服务').count(), 0)
 })
 
 test(
@@ -912,6 +1016,63 @@ test('device manager pairs with stdin, enables wireless on a mock USB device and
   }
 })
 
+async function inspectorPanes() {
+  await tab('布局')
+  await panel.locator('.inspect-xml').waitFor()
+  const panes = await Promise.all(
+    ['.capture-view', '.inspect-tree', '.inspect-attrs'].map((selector) =>
+      panel.locator(selector).boundingBox()
+    )
+  )
+  const [screen, tree, attrs] = panes
+  assert.ok(screen.x < tree.x && tree.x < attrs.x)
+  return panes
+}
+
+function panePercentages(panes) {
+  const total = panes.reduce((sum, pane) => sum + pane.width, 0)
+  return panes.map((pane) => Math.round((100 * pane.width) / total))
+}
+
+test('layout inspector shows the screenshot first and restores both dragged dividers after reload', async () => {
+  await captureFixture()
+  await page.evaluate(() =>
+    localStorage.setItem('adb.layout.options', JSON.stringify({ weights: [30, 70, 30] }))
+  )
+  const panes = await inspectorPanes()
+  assert.deepEqual(panePercentages(panes), [35, 40, 25])
+  const [screen, tree, attrs] = panes
+
+  for (const [pane, delta] of [
+    [tree, 36],
+    [attrs, -24]
+  ]) {
+    await page.mouse.move(pane.x, pane.y + 80)
+    await page.mouse.down()
+    await page.mouse.move(pane.x + delta, pane.y + 80, { steps: 4 })
+    await page.mouse.up()
+  }
+  const checkWidths = ([left, middle, right]) => {
+    assert.ok(Math.abs(left.width - screen.width - 36) < 2)
+    assert.ok(Math.abs(middle.width - tree.width + 60) < 2)
+    assert.ok(Math.abs(right.width - attrs.width - 24) < 2)
+  }
+  checkWidths(await inspectorPanes())
+  await page.reload()
+  await nav('ADB 管理')
+  await page.getByLabel('选择设备').selectOption('review')
+  checkWidths(await inspectorPanes())
+})
+
+test('layout inspector keeps custom widths attached to their panels when upgrading', async () => {
+  await captureFixture()
+  await page.evaluate(() =>
+    localStorage.setItem('adb.layout.options', JSON.stringify({ weights: [30, 45, 25], border: false }))
+  )
+  assert.deepEqual(panePercentages(await inspectorPanes()), [45, 30, 25])
+  assert.equal(await panel.getByLabel('显示边框').isChecked(), false)
+})
+
 test('layout inspector links the screenshot, tree, attributes, XPath and untouched XML', async () => {
   const xml = await captureFixture()
   await tab('布局')
@@ -1054,6 +1215,27 @@ test('screen recording starts from overview, previews the MP4, and stops on tab 
   await dialog().getByLabel('时长上限').selectOption('15')
   await dialog().getByRole('button', { name: '开始录屏' }).click()
   await text('00:01').waitFor()
+  const stop = button('停止录屏')
+  assert.equal(await stop.locator('.recording-pill time').count(), 1)
+  assert.equal(await stop.evaluate((el) => el.offsetHeight), 28)
+  if (process.env.HITOOLS_OVERVIEW_SHOTS) {
+    const bar = await panel.locator('.overview-tools').boundingBox()
+    const more = await button('更多操作').boundingBox()
+    const clip = { ...bar, width: more.x + more.width + 8 - bar.x }
+    const toggle = page.locator('[title="切换到深色"], [title="切换到浅色"]').first()
+    for (let i = 0; i < 2; i++) {
+      const theme = await page.locator('.shell').getAttribute('data-theme')
+      await page.mouse.move(0, 0)
+      await page.screenshot({
+        path: 'release/recording-pill-' + theme + '.png',
+        clip,
+        animations: 'disabled'
+      })
+      await toggle.click()
+    }
+  }
+  assert.ok(await button('更多操作').isDisabled())
+  assert.ok(await button('字体缩放').isDisabled())
   assert.match(await read('commands'), /dev\.hitools\.device\.Record .* 480 2 15/)
   await button('停止录屏').click()
   const video = videoPreview()
@@ -1065,7 +1247,15 @@ test('screen recording starts from overview, previews the MP4, and stops on tab 
   await button('截图').click()
   await dialog().getByAltText('设备截图').waitFor()
   await closePreview()
-  await button('本地录屏').click()
+  assert.equal(await button('媒体记录').innerText(), '')
+  if (process.env.HITOOLS_OVERVIEW_SHOTS)
+    await panel
+      .locator('.overview-tools')
+      .screenshot({ path: 'release/overview-recordings.png', scale: 'css' })
+  await button('媒体记录').click()
+  await dialog().getByAltText('历史截图').waitFor()
+  assert.equal(await dialog().locator('.history-list button').count(), 2)
+  await dialog().getByRole('button', { name: '录屏', exact: true }).click()
   await video.waitFor()
   await closePreview()
   await startMovie()
@@ -1073,13 +1263,107 @@ test('screen recording starts from overview, previews the MP4, and stops on tab 
   await tab('布局')
   assert.equal(await button('录屏').count(), 0)
   await tab('概览')
-  await button('本地录屏').click()
+  await button('媒体记录').click()
   await video.waitFor()
   await closePreview()
-  await startMovie()
+  assert.equal((await run('', 'recordings')).length, 2)
+  assert.equal((await run('', 'captureHistory')).length, 3)
+  await button('录屏').click()
   await dialog().getByRole('button', { name: '取消' }).click()
   assert.equal((await read('commands')).match(/dev\.hitools\.device\.Record /g)?.length, 2)
 })
+test('capture history groups exports, restores saved files offline and removes only the index entry', async () => {
+  const movie = await prepareMovie()
+  await app.evaluate(({ dialog }) => {
+    dialog.showSaveDialog = async (_w, opts) => ({ filePath: opts.defaultPath, canceled: false })
+  })
+  await button('截图').click()
+  await dialog().getByAltText('设备截图').waitFor()
+  await closePreview()
+  await startMovie()
+  await button('停止录屏').click()
+  await videoPreview().waitFor()
+  await dialog().getByRole('button', { name: '保存 MP4' }).click()
+  await dialog().getByText('录屏已保存').waitFor()
+  await dialog().locator('.history-list button').last().click()
+  await dialog().getByRole('button', { name: '保存 PNG' }).click()
+  await dialog().getByText('截图已保存').waitFor()
+  const clips = await run('', 'captureHistory')
+  assert.equal(clips.length, 2)
+  for (const clip of clips) {
+    assert.ok(clip.saved)
+    assert.deepEqual(
+      await readFile(join(dir, 'HiTools', clip.fileName)),
+      clip.kind === 'image' ? await readFile(file('screen.png')) : movie
+    )
+  }
+  await closePreview()
+  if (process.env.HITOOLS_OVERVIEW_SHOTS) {
+    if (await page.getByTitle('切换到深色').count()) await page.getByTitle('切换到深色').click()
+    await page.mouse.move(0, 0)
+    await panel
+      .locator('.overview-tools')
+      .screenshot({ path: 'release/capture-tools-dark.png', animations: 'disabled' })
+    const bar = await panel.locator('.overview-tools').boundingBox()
+    const more = await button('更多操作').boundingBox()
+    await page.screenshot({
+      path: 'release/overview-icons.png',
+      clip: { ...bar, width: more.x + more.width + 8 - bar.x },
+      animations: 'disabled'
+    })
+    await button('媒体记录').click()
+    await dialog().locator('.history-list button').last().click()
+    await dialog()
+      .getByAltText('历史截图')
+      .evaluate((el) => el.decode())
+    await page.mouse.move(0, 0)
+    await dialog().screenshot({
+      path: 'release/capture-history-dark.png',
+      scale: 'css',
+      animations: 'disabled'
+    })
+    await closePreview()
+    await page.getByTitle('切换到浅色').click()
+  }
+  const profile = file('restore-captures')
+  await mkdir(profile, { recursive: true })
+  await copyFile(file('capture-history.json'), join(profile, 'capture-history.json'))
+  await write('scan-error')
+  await copyFile(file('adb-path.txt'), join(profile, 'adb-path.txt'))
+  const executablePath = process.env.HITOOLS_EXECUTABLE
+  const second = await electron.launch({
+    executablePath,
+    args: [...(executablePath ? [] : ['.']), '--user-data-dir=' + profile]
+  })
+  try {
+    const restored = await second.firstWindow()
+    restored.setDefaultTimeout(6000)
+    await restored.getByRole('navigation').getByRole('button', { name: 'ADB 管理' }).click()
+    await restored.locator('.adb-empty').waitFor()
+    await restored.getByRole('button', { name: '媒体记录' }).click()
+    const media = restored.getByRole('dialog')
+    await media.locator('video').waitFor()
+    await until(() => media.locator('video').evaluate((v) => v.readyState >= 1))
+    assert.notEqual(await media.locator('video').getAttribute('src'), clips[1].url)
+    await media.getByRole('button', { name: '截图', exact: true }).click()
+    await media.getByAltText('历史截图').evaluate((el) => el.decode())
+    await media.getByRole('button', { name: '移除', exact: true }).click()
+    await media.getByRole('button', { name: '确认移除' }).click()
+    await media.locator('video').waitFor()
+    assert.deepEqual(
+      await readFile(join(dir, 'HiTools', clips[0].fileName)),
+      await readFile(file('screen.png'))
+    )
+    assert.equal(JSON.parse(await readFile(join(profile, 'capture-history.json'), 'utf8')).length, 1)
+    await rename(join(dir, 'HiTools', clips[1].fileName), file('moved-video.mp4'))
+    await media.getByRole('button', { name: '显示文件' }).click()
+    await media.getByText('文件已移动、删除或被修改').waitFor()
+    assert.deepEqual(await readFile(file('moved-video.mp4')), movie)
+  } finally {
+    await second.close()
+  }
+})
+
 test('screen recording rejects invalid settings and incomplete transfers without blocking screenshots', async () => {
   await captureFixture()
   await assert.rejects(run('review', 'recordScreen', 'invalid', '{}'))
@@ -1088,7 +1372,7 @@ test('screen recording rejects invalid settings and incomplete transfers without
   await text('00:01').waitFor()
   await button('停止录屏').click()
   await panel.getByText(/录屏文件不完整/).waitFor()
-  assert.ok(await button('本地录屏').isDisabled())
+  assert.equal(await button('媒体记录').innerText(), '')
   await button('截图').click()
   await dialog().getByAltText('设备截图').waitFor()
   await closePreview()
@@ -1112,7 +1396,7 @@ test('screen recording remains playable and exportable after switching devices a
   const select = page.getByLabel('选择设备')
   await select.selectOption('192.168.0.2:5555')
   await saveToOutput()
-  await page.getByRole('button', { name: '本地录屏' }).click()
+  await page.getByRole('button', { name: '媒体记录' }).click()
   const video = dialog().locator('video')
   await until(() => video.evaluate((v) => v.readyState >= 1))
   assert.equal(await video.getAttribute('src'), url)
@@ -1127,13 +1411,17 @@ test('screen recording can be removed from the overview library after disconnect
   const url = await takeMovie()
   await write('scan-error')
   await assert.rejects(run('', 'devices'))
-  const library = page.getByRole('button', { name: '本地录屏' })
+  await page.locator('.adb-empty').waitFor({ timeout: 8000 })
+  const library = page.getByRole('button', { name: '媒体记录' })
   await library.click()
   assert.equal(await videoPreview().getAttribute('src'), url)
   await dialog().getByRole('button', { name: '移除' }).click()
   await dialog().getByRole('button', { name: '确认移除' }).click()
   await dialog().waitFor({ state: 'hidden' })
-  assert.ok(await library.isDisabled())
+  assert.equal(await library.innerText(), '')
+  await library.click()
+  await dialog().getByText('暂无截图或录屏').waitFor()
+  await closePreview()
   assert.deepEqual(await run('', 'recordings'), [])
 })
 test('screen recording survives a post-transfer identity probe failure as a local copy', async () => {
@@ -1143,7 +1431,7 @@ test('screen recording survives a post-transfer identity probe failure as a loca
   await button('停止录屏').click()
   await button('录屏').waitFor()
   await until(async () => (await readdir(dir)).includes('probe-error'))
-  await page.getByRole('button', { name: '本地录屏' }).click()
+  await page.getByRole('button', { name: '媒体记录' }).click()
   await dialog()
     .getByText(/未能确认设备身份/)
     .waitFor()
@@ -1166,13 +1454,12 @@ for (const scenario of ['late-ready', 'truncated', 'missing-track']) {
       await write('movie.mp4', corrupted)
     }
     await startMovie()
-    await dialog().getByRole('button', { name: '确定' }).click()
     if (scenario === 'late-ready') {
       await until(async () => (await readdir(dir)).includes('pending'))
       await button('取消录屏').click()
     } else await button('停止录屏').click()
     await button('录屏').waitFor()
-    await button('本地录屏').click()
+    await button('媒体记录').click()
     assert.equal(await videoPreview().getAttribute('src'), url)
     await saveMovie()
     assert.deepEqual(await readFile(file('output')), movie)
@@ -1199,7 +1486,7 @@ test('screen recording recovers a complete file when adb exits with a late error
   await run('review', 'saveRecording', local.url)
   assert.deepEqual(await readFile(file('output')), data)
 })
-test('screen recording keeps undecodable candidates separate from the next good replacement', async () => {
+test('screen recording rejects a corrupt payload and retains both successful recordings', async () => {
   const movie = await prepareMovie()
   const original = await takeMovie()
   const corrupt = Buffer.from(movie)
@@ -1215,18 +1502,18 @@ test('screen recording keeps undecodable candidates separate from the next good 
   }
   assert.ok(count > 0)
   await write('movie.mp4', corrupt)
-  async function replace() {
-    await startMovie()
-    await dialog().getByRole('button', { name: '确定' }).click()
-    await button('停止录屏').click()
-    await button('录屏').waitFor({ timeout: 12000 })
-  }
-  await replace()
-  await button('本地录屏').click()
+  await startMovie()
+  await button('停止录屏').click()
+  await panel.getByText(/录屏文件不完整/).waitFor()
+  await button('媒体记录').click()
+  assert.equal(await dialog().locator('.history-list button').count(), 1)
   assert.equal(await videoPreview().getAttribute('src'), original)
   await closePreview()
   await write('movie.mp4', movie)
-  await replace()
+  await startMovie()
+  await button('停止录屏').click()
+  await videoPreview().waitFor()
+  assert.equal(await dialog().locator('.history-list button').count(), 2)
   assert.notEqual(await videoPreview().getAttribute('src'), original)
   await saveMovie()
   assert.deepEqual(await readFile(file('output')), movie)
@@ -1257,7 +1544,7 @@ test('screen recording blocks accidental window close and survives a disconnect 
         globalThis.finishPicker = () => resolve({ filePath, canceled: false })
       })
   }, file('output'))
-  await button('本地录屏').click()
+  await button('媒体记录').click()
   await dialog().getByRole('button', { name: '保存 MP4' }).click()
   await until(() => app.evaluate(() => !!globalThis.finishPicker))
   try {
@@ -1629,11 +1916,163 @@ test('process monitor displays app icons and suffixes, sorts metrics and keeps a
   assert.equal(await footer.innerText(), '共 0 个进程')
   assert.ok(await button('停止应用').isDisabled())
 })
+async function processFixture() {
+  await write('ps', '42 10001 u0_a1 2048 00:00:12 dev.a:push\n43 10001 u0_a1 4096 00:00:23 dev.a\n')
+  await write(
+    'top',
+    'PID %CPU TIME+ RES UID USER NAME [ARGS]\n42 12.5 0:12.01 2M 10001 u0_a1 dev.a:push dev.a:push\n43 3.5 0:23.02 4M 10001 u0_a1 dev.a dev.a\n'
+  )
+  await tab('进程')
+  await text('First:push').waitFor()
+  return text('First:push')
+}
+
+test('process links select the clicked subprocess, filter exact PIDs and monitor the whole package', async () => {
+  await write(
+    'initial-log',
+    Buffer.concat([logPacket('target', { pid: 42 }), logPacket('other', { pid: 142 })])
+  )
+  await tab('日志')
+  await panel.getByPlaceholder('标签').fill('old filter')
+  const row = await processFixture()
+  await text('First').click()
+  await row.click({ button: 'right' })
+  await moreItem('查看日志').click()
+  await panel.getByPlaceholder('PID').waitFor()
+  assert.equal(await panel.getByPlaceholder('PID').inputValue(), '42')
+  const messages = panel.locator('.luna-virtual-list-items .luna-logcat-message')
+  await messages.first().waitFor()
+  assert.deepEqual(await messages.allTextContents(), ['target'])
+  await panel.getByPlaceholder('PID').clear()
+  await until(async () => (await messages.count()) === 2)
+  await tab('进程')
+  await button('性能监控').click()
+  await panel.getByLabel('dev.a:push · PID 42 · CPU 12.5%').waitFor()
+  await panel.getByLabel('dev.a · 应用合计（2 个进程） · RSS 6 MiB').waitFor()
+  await panel.getByLabel('dev.a · 应用合计（2 个进程） · CPU 16%').waitFor()
+  await button('暂停').click()
+  await button('继续').click()
+  await button('返回整机监控').click()
+  await panel.locator('.battery').waitFor()
+  await tab('进程')
+  await row.click({ button: 'right' })
+  await moreItem('查看应用').click()
+  await panel.locator('[data-package="dev.a"][aria-selected="true"]').waitFor()
+  assert.equal(await panel.getByPlaceholder('过滤名称或包名').inputValue(), 'dev.a')
+  await button('列表视图').click()
+  await panel.locator('tr.luna-data-grid-selected').waitFor()
+  await panel.getByPlaceholder('过滤名称或包名').clear()
+  await tab('进程')
+  await row.click({ button: 'right' })
+  await moreItem('查看应用').click()
+  await until(async () => (await panel.locator('tr.luna-data-grid-node').count()) === 1)
+  await panel.locator('tr.luna-data-grid-selected').filter({ hasText: 'dev.a' }).waitFor()
+  assert.ok(await button('应用信息').isEnabled())
+  await tab('进程')
+  await text('First').click()
+  await button('查看日志').click()
+  await until(async () => (await panel.getByPlaceholder('PID').inputValue()) === '43')
+  await panel.getByPlaceholder('PID').clear()
+  await tab('进程')
+  await tab('日志')
+  assert.equal(await panel.getByPlaceholder('PID').inputValue(), '')
+})
+
+test('process details, permission-aware menu and private data navigation', async () => {
+  const row = await processFixture()
+  await row.dblclick()
+  await dialog().getByText('18', { exact: true }).waitFor()
+  assert.match(await dialog().innerText(), /dev.a:push/)
+  await dialog().getByLabel('关闭').click()
+  await row.click({ button: 'right' })
+  await until(async () => await moreItem('启动应用').isEnabled())
+  assert.equal(await moreItem('结束进程').isDisabled(), true)
+  assert.equal(await moreItem('打开数据目录').isDisabled(), true)
+  await page.keyboard.press('Escape')
+  await write('rooted')
+  await row.click({ button: 'right' })
+  await moreItem('打开数据目录').click()
+  await panel.getByText('A.txt', { exact: true }).waitFor()
+  assert.match(await read('commands'), /cd '\/data\/data\/dev.a'/)
+})
+
+test('process menu copies raw subprocess identifiers separately from the displayed label', async () => {
+  const row = await processFixture()
+  await app.evaluate(({ clipboard, BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    globalThis.restoreProcessCopy = [clipboard.writeText, win.isFocused]
+    win.isFocused = () => true
+    clipboard.writeText = (value) => {
+      globalThis.processText = value
+    }
+  })
+  try {
+    for (const [title, expected] of [
+      ['复制包名', 'dev.a'],
+      ['复制进程名', 'dev.a:push'],
+      ['复制 PID', '42'],
+      ['复制 UID', '10001']
+    ]) {
+      await row.click({ button: 'right' })
+      await moreItem(title).click()
+      await until(async () => (await app.evaluate(() => globalThis.processText)) === expected)
+    }
+  } finally {
+    await app.evaluate(({ clipboard, BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      ;[clipboard.writeText, win.isFocused] = globalThis.restoreProcessCopy
+      delete globalThis.processText
+      delete globalThis.restoreProcessCopy
+    })
+  }
+})
+
+test('process actions distinguish launch, restart and single PID termination', async () => {
+  await write('rooted')
+  const row = await processFixture()
+  for (const name of ['启动应用', '重启应用', '结束进程']) {
+    await row.click({ button: 'right' })
+    await moreItem(name).click()
+    await until(async () => await button('停止应用').isEnabled())
+  }
+  await until(async () => (await read('mutations')).includes('kill -TERM 42'))
+  const commands = (await read('mutations')).trim().split('\n')
+  assert.equal(commands.length, 4)
+  assert.match(commands[0], /^am start .*dev.a\/.Main/)
+  assert.equal(commands[1], 'am force-stop --user 0 dev.a')
+  assert.equal(commands[2], commands[0])
+  assert.equal(commands[3], 'kill -TERM 42')
+})
+
+test('process restart checks launcher before stopping and ending a PID requires signal permission', async () => {
+  await processFixture()
+  const args = ['42:10001:dev.a:push', '0']
+  await assert.rejects(run('review', 'endProcess', ...args), /无权结束/)
+  await write('no-launcher')
+  await assert.rejects(run('review', 'restartProcess', ...args), /取消重启/)
+  await assert.rejects(run('review', 'endProcess', '0:0:init', '0'), /进程已退出/)
+  assert.equal(await read('mutations'), '')
+})
+
 test('a different UID using the package name cannot be stopped', async () => {
   await write('ps', '1 10002 u0_a2 10 00:00:00 dev.a\n')
   await tab('进程')
-  await text('u0_a2').click()
+  await text('u0_a2').click({ button: 'right' })
   assert.equal(await button('停止应用').isDisabled(), true)
+  for (const item of [
+    '查看应用',
+    '打开数据目录',
+    '复制包名',
+    '启动应用',
+    '重启应用',
+    '结束进程',
+    '停止应用'
+  ]) {
+    assert.equal(await moreItem(item).isDisabled(), true)
+    assert.match(await moreItem(item).getAttribute('title'), /归属/)
+  }
+  assert.equal(await moreItem('查看日志').isEnabled(), true)
+  await page.keyboard.press('Escape')
 })
 test('a PID reassigned during confirmation cancels force-stop', async () => {
   await tab('进程')
@@ -2029,6 +2468,222 @@ test('long file list stays at the last row with the transfer panel open', async 
   await panel.getByTitle('图标视图').click()
 })
 
+const fileRows = ['C.txt', 'A.txt', 'B.txt', 'D.bin']
+const batchListing = fileRows.map((name) => '81b4|10|20|1:17:20:20|./' + name + '\n').join('')
+const fileMenu = (name) => page.getByRole('menuitem', { name, exact: true })
+for (const list of [false, true]) {
+  test(
+    'file selection supports range, toggle, select all and drag in ' + (list ? 'list' : 'icons'),
+    async () => {
+      await write('listing', batchListing)
+      await tab('文件')
+      const area = panel.locator('.device-list')
+      const selected = area.locator('[aria-selected=true]')
+      const item = (name) => area.getByText(name, { exact: true })
+      const view = (list) => panel.getByTitle(list ? '列表视图' : '图标视图').click()
+      await view(list)
+      if (list) await area.locator('th[data-id=name]').click()
+      const first = list ? 'A.txt' : 'C.txt'
+      const second = list ? 'B.txt' : 'A.txt'
+      const third = list ? 'C.txt' : 'B.txt'
+      await item(first).click()
+      await item(second).click({ modifiers: ['ControlOrMeta'] })
+      assert.equal(await selected.count(), 2)
+      await panel
+        .locator('.device-preview')
+        .getByText(/已选择 2 个文件.*20 B/)
+        .waitFor()
+      await item(second).click({ modifiers: ['ControlOrMeta'] })
+      assert.equal(await selected.count(), 1)
+      await item(first).click()
+      await item(third).click({ modifiers: ['Shift'] })
+      assert.equal(await selected.count(), 3)
+      await item(second).click({ button: 'right' })
+      await fileMenu('批量下载').waitFor()
+      assert.equal(await fileMenu('重命名').count(), 0)
+      assert.equal(await selected.count(), 3)
+      await page.keyboard.press('Escape')
+      await view(!list)
+      await item(first).waitFor()
+      assert.equal(await selected.count(), 3)
+      await view(list)
+      await item('D.bin').click({ button: 'right' })
+      await fileMenu('重命名').waitFor()
+      await page.keyboard.press('Escape')
+      assert.equal(await selected.count(), 1)
+      await item('C.txt').click()
+      await page.keyboard.press('ControlOrMeta+a')
+      assert.equal(await selected.count(), 4)
+      await page.keyboard.press('Escape')
+      assert.equal(await selected.count(), 0)
+      const a = await item('C.txt').boundingBox()
+      const b = await item('A.txt').boundingBox()
+      await page.mouse.move(a.x + 5, a.y + 4)
+      await page.mouse.down()
+      await page.mouse.move(b.x + 15, b.y + 7, { steps: 5 })
+      await page.mouse.up()
+      assert.equal(await selected.count(), 2)
+      await page.mouse.click(a.x + 10, b.y + 150)
+      assert.equal(await selected.count(), 0)
+      await page.mouse.move(b.x + 20, b.y + 150)
+      await page.mouse.down()
+      await page.mouse.move(a.x + 5, a.y + 2, { steps: 6 })
+      await page.mouse.up()
+      assert.equal(await selected.count(), list ? 4 : 2)
+      await panel.getByTitle('刷新', { exact: true }).click()
+      await panel.locator('.device-preview').getByText('未选择文件').waitFor()
+      assert.equal(await area.locator('.luna-icon-list-selected, .luna-data-grid-selected').count(), 0)
+      await item('C.txt').click()
+      await page.keyboard.press('ControlOrMeta+a')
+      await panel.getByPlaceholder('过滤').fill('.txt')
+      await item('D.bin').waitFor({ state: 'detached' })
+      assert.equal(await selected.count(), 0)
+      await item('C.txt').click()
+      await page.keyboard.press('ControlOrMeta+a')
+      assert.equal(await selected.count(), 3)
+      await view(false)
+    }
+  )
+}
+
+test('file batch actions use the entire selection with one picker or confirmation', async () => {
+  await write('listing', batchListing)
+  const dest = await mkdtemp(file('batch-'))
+  await writeFile(join(dest, 'C.txt'), 'original')
+  await app.evaluate(({ dialog, clipboard, BrowserWindow }, dest) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    globalThis.previous = [dialog.showOpenDialog, dialog.showMessageBox, clipboard.writeText, win.isFocused]
+    win.isFocused = () => true
+    globalThis.batch = { picks: 0, messages: [] }
+    clipboard.writeText = (text) => {
+      globalThis.batch.paths = text
+    }
+    dialog.showOpenDialog = async () => {
+      globalThis.batch.picks++
+      return { canceled: false, filePaths: [dest] }
+    }
+    dialog.showMessageBox = async (_, opts) => {
+      globalThis.batch.messages.push(opts)
+      return { response: globalThis.batch.messages.length === 1 ? 1 : 0 }
+    }
+  }, dest)
+  try {
+    await tab('文件')
+    const item = (name) => panel.locator('.device-list').getByText(name, { exact: true })
+    const action = async (name) => {
+      await item('C.txt').click({ button: 'right' })
+      await fileMenu(name).click()
+    }
+    const pair = async () => {
+      await item('C.txt').click()
+      await item('A.txt').click({ modifiers: ['ControlOrMeta'] })
+    }
+    await pair()
+    await action('复制路径')
+    await until(async () => (await app.evaluate(() => globalThis.batch.paths)) === '/C.txt\n/A.txt')
+    await action('批量下载')
+    await panel
+      .getByRole('status')
+      .getByText(/失败.*C.txt/)
+      .waitFor()
+    assert.equal(await readFile(join(dest, 'C.txt'), 'utf8'), 'original')
+    assert.equal(await readFile(join(dest, 'A.txt'), 'utf8'), 'downloaded')
+    assert.equal(await app.evaluate(() => globalThis.batch.picks), 1)
+    await action('批量删除')
+    await until(async () => (await app.evaluate(() => globalThis.batch.messages.length)) === 1)
+    await until(async () => !(await panel.innerText()).includes('正在执行…'))
+    assert.equal(await read('mutations'), '')
+    assert.equal(await panel.locator('.device-list [aria-selected=true]').count(), 2)
+    await action('批量删除')
+    await panel
+      .getByRole('status')
+      .getByText(/已删除 2/)
+      .waitFor()
+    const messages = await app.evaluate(() => globalThis.batch.messages)
+    assert.equal(messages.length, 2)
+    assert.match(messages[1].message, /C.txt/)
+    assert.match(messages[1].message, /A.txt/)
+    assert.equal(messages[1].defaultId, 1)
+    assert.equal((await read('mutations')).trim(), 'rm /C.txt\nrm /A.txt')
+  } finally {
+    await app.evaluate(({ dialog, clipboard, BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      ;[dialog.showOpenDialog, dialog.showMessageBox, clipboard.writeText, win.isFocused] =
+        globalThis.previous
+      delete globalThis.previous
+      delete globalThis.batch
+    })
+  }
+})
+
+test('file selection spans offscreen rows, then clears when entering a folder', async () => {
+  const rows = Array.from({ length: 160 }, (_, i) => '81b4|10|20|./item' + i + '.txt\n')
+  await write('listing', '41ed|4096|50|./Docs\n' + rows.join(''))
+  await tab('文件')
+  await panel.getByTitle('列表视图').click()
+  const grid = panel.locator('.device-list .luna-data-grid-data-container')
+  await grid.getByText('Docs', { exact: true }).click()
+  await grid.evaluate((el) => (el.scrollTop = el.scrollHeight))
+  await grid.getByText('item159.txt').click({ modifiers: ['Shift'] })
+  await panel
+    .locator('.device-preview')
+    .getByText(/1 个文件夹、160 个文件.*1.6 KiB/)
+    .waitFor()
+  await grid.evaluate((el) => (el.scrollTop = 0))
+  await grid.locator('[aria-selected=true]').getByText('Docs', { exact: true }).dblclick()
+  await panel.locator('.luna-path-bar-item').filter({ hasText: 'Docs' }).waitFor()
+  assert.equal(await grid.locator('[aria-selected=true]').count(), 0)
+  await panel.getByTitle('图标视图').click()
+})
+
+test('file batch deletion rechecks every target after confirmation and rejects invalid paths', async () => {
+  const remove = (names) =>
+    page.evaluate(
+      (names) =>
+        window.desktop.adb.runFiles(
+          'review',
+          'delete',
+          '/',
+          names.map((name) => ({ name, dir: false, bytes: 10, version: '81b4|10|20|1:17:20:20' }))
+        ),
+      names
+    )
+  await assert.rejects(remove(['A.txt', '../B.txt']), /文件名/)
+  await assert.rejects(remove(['A.txt', 'A.txt']), /无效/)
+  await duringConfirmation('replaced', () =>
+    assert.rejects(remove(['A.txt', 'B.txt']), /失败 2 项.*文件已变化/)
+  )
+  assert.equal(await read('mutations'), '')
+  assert.doesNotMatch(await read('commands'), /rm -r /)
+})
+
+test('file batch download publishes a folder and the following file with separate transfer records', async () => {
+  const dest = await mkdtemp(file('mixed-'))
+  await app.evaluate(({ dialog }, dest) => {
+    globalThis.oldOpen = dialog.showOpenDialog
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dest] })
+  }, dest)
+  try {
+    await write('listing', '81b4|10|20|./inside.txt\n')
+    await page.evaluate(() =>
+      window.desktop.adb.runFiles('review', 'download', '/sdcard', [
+        { name: 'Docs', dir: true, bytes: 4096 },
+        { name: 'after.txt', dir: false, bytes: 10 }
+      ])
+    )
+    assert.equal(await readFile(join(dest, 'Docs', 'inside.txt'), 'utf8'), 'downloaded')
+    assert.equal(await readFile(join(dest, 'after.txt'), 'utf8'), 'downloaded')
+    const transfers = await run('review', 'transfers')
+    for (const path of ['Docs/inside.txt', 'after.txt'])
+      assert.equal(transfers.find((t) => t.destination === join(dest, path))?.status, '完成')
+  } finally {
+    await app.evaluate(({ dialog }) => {
+      dialog.showOpenDialog = globalThis.oldOpen
+      delete globalThis.oldOpen
+    })
+  }
+})
+
 test('file sort arrow follows the active column and direction', async () => {
   await write('listing', '81b4|1024|180|./B.jpg\n81a4|512|100|./A.txt\n')
   await tab('文件')
@@ -2109,6 +2764,26 @@ test('applications show 50 at a time and restrict operations until the Android u
     .waitFor()
   assert.equal((await read('known-keys')).trim(), '')
 })
+test('application context menus match the toolbar for enabled, disabled and frozen apps', async () => {
+  await freezePair()
+  await tab('应用')
+  await text('Last').waitFor()
+  const toolbar = panel.locator('.adb-bar').filter({ hasText: '应用信息' })
+  const actions = (buttons) => buttons.map((button) => [button.textContent.trim(), button.disabled])
+  for (const view of ['图标视图', '列表视图']) {
+    await panel.getByTitle(view).click()
+    for (const label of ['Last', 'Off', 'Ice']) {
+      await text(label).click({ button: 'right' })
+      await page.getByRole('menu').waitFor()
+      assert.deepEqual(
+        await page.getByRole('menuitem').evaluateAll(actions),
+        await toolbar.locator('button').evaluateAll(actions),
+        view + ' ' + label
+      )
+      await page.keyboard.press('Escape')
+    }
+  }
+})
 test('applications zoom, launch on double click and remember grid size, system filter and table columns', async () => {
   await tab('应用')
   const fallback = panel.locator('.luna-icon-list-icon img').first()
@@ -2133,8 +2808,7 @@ test('applications zoom, launch on double click and remember grid size, system f
   await until(async () => (await width()) === 58)
   await zoomOut.click()
   await until(async () => (await width()) === 46)
-  await text('First').click({ button: 'right' })
-  await page.getByRole('menuitem', { name: '还原图标大小' }).click()
+  await page.keyboard.press('ControlOrMeta+0')
   await until(async () => (await width()) === 48)
   await zoomIn.click()
   await until(async () => (await width()) === 58)
@@ -2715,9 +3389,11 @@ test('install stops when an ADB server recycles its transport ID', async () => {
 test('Root status follows the same device across a new transport', async () => {
   await text('Review Phone').waitFor()
   await write('reconnect-root')
-  await button('Root 模式').click()
+  await overviewAction('Root 模式')
   await page.getByText(/已确认 ADB 处于 Root 模式/).waitFor()
-  await panel.getByTitle('Root 模式已开启').waitFor()
+  await text('Review Phone').waitFor()
+  await button('更多操作').click()
+  assert.ok(await moreItem('Root 模式已开启').isDisabled())
   assert.equal((await read('commands')).match(/^root$/gm)?.length, 1)
 })
 

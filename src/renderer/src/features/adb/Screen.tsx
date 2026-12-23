@@ -11,6 +11,7 @@ import './screen.scss'
 type Snapshot = {
   image: HTMLImageElement
   size: number
+  historyUrl?: string
   hierarchy?: Hierarchy
 }
 
@@ -46,7 +47,7 @@ export function Screen({ layout = false }: { layout?: boolean }) {
     setReading(true)
     fail('')
     async function capture(retry = true): Promise<void> {
-      const result = await bridge.run(serial, 'screenshot', layout ? 'layout' : '')
+      const result = await bridge.run(serial, 'screenshot', layout ? 'layout' : 'history')
       if (closed) return
       const image = new Image()
       image.alt = '设备截图'
@@ -56,7 +57,7 @@ export function Screen({ layout = false }: { layout?: boolean }) {
       const raw = result.image.split(',')[1]
       const size = (raw.length * 3) / 4 - (raw.endsWith('==') ? 2 : raw.endsWith('=') ? 1 : 0)
       // Replace the image and discard the old tree together, even if the new tree never arrives.
-      setSnapshot({ image, size })
+      setSnapshot({ image, size, historyUrl: result.historyUrl })
       if (!layout) return
       try {
         const xml = await bridge.run(serial, 'layout')
@@ -107,7 +108,9 @@ export function Screen({ layout = false }: { layout?: boolean }) {
       <button
         title={layout ? '保存截图' : '保存'}
         disabled={locked}
-        onClick={() => snapshot && s.run('savePng', exportImage(snapshot, viewer.current))}
+        onClick={() =>
+          snapshot && s.run('savePng', exportImage(snapshot, viewer.current), snapshot.historyUrl)
+        }
       >
         <Download />
       </button>
