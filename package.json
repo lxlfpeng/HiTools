@@ -1,7 +1,7 @@
 {
   "name": "hitools",
   "productName": "HiTools",
-  "version": "2.3.0",
+  "version": "2.5.0",
   "description": "HiTools 开发者工具箱",
   "author": "HiTools",
   "private": true,
