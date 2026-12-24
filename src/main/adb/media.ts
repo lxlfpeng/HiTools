@@ -134,7 +134,7 @@ export function installMedia(online: (serial: string) => boolean) {
         `tail -c +${start + 1} <&3 | head -c ${length}`
     )
     if (!leases.has(req.url) || req.signal.aborted) return new Response(null, { status: 410 })
-    const { proc, finished } = adb.streamFile(cmd)
+    const { proc, finished } = adb.streamFile(cmd, 'binary')
     proc.stdin.end()
     const cancel = () => {
       proc.kill()

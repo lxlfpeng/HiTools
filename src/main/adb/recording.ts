@@ -1,4 +1,5 @@
 import { command } from './recordCommand'
+import { markedShell, shellBytes } from './binaryShell'
 import { app, type BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { createWriteStream, unlinkSync } from 'node:fs'
@@ -169,7 +170,7 @@ export async function recordScreen(
     await adb.text(['push', dex, program])
     await adb.verifyTarget()
     if (stopped) throw Error('已取消录屏')
-    stream = adb.streamFile(adb.deviceGuard() + command(program, options))
+    stream = adb.streamFile(markedShell(adb.deviceGuard() + command(program, options)))
     const { proc, finished } = stream
     proc.stdin.on('error', () => {})
     deadline(20)
@@ -181,7 +182,7 @@ export async function recordScreen(
     // Only short control lines precede the binary stream. Never buffer
     // the recording in IPC or in the renderer.
     async function* decode(source: AsyncIterable<Buffer>) {
-      for await (let chunk of source) {
+      for await (let chunk of shellBytes(source, finished)) {
         while (!size && chunk.length) {
           const newline = chunk.indexOf(10)
           const length = newline < 0 ? chunk.length : newline

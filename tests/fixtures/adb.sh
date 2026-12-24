@@ -79,6 +79,17 @@ esac
 shift 2
 if [ "$transport" = 1 ] && [ -e reused ]; then echo "phoneB received $*" >> recipient; fi
 echo "$*" >> commands
+binary_output=false
+if [ "$1" = exec-out ] && [ "$2" != screencap ]; then
+  binary_output=true
+  case "$2" in
+    *'exec logcat') shift 2; set -- logcat "$@" ;;
+    *) set -- shell -T "${2#exec 2>/dev/null; }" ;;
+  esac
+fi
+host_output() {
+  if "$binary_output"; then cat; else perl -pe 's/\n/\r\n/g'; fi
+}
 delay_if_requested() {
   if [ -e hold ]; then
     touch pending
@@ -161,16 +172,19 @@ case "$1" in
     esac ;;
   logcat)
     [ "$2" = -B ] || exit 2
-    cat initial-log
+    host_output < initial-log
     if [ -e waitlog ]; then
       while [ -e waitlog ]; do sleep 0.02; done
-      cat delayed-log
+      host_output < delayed-log
     fi
-    if [ -f new-log ]; then cat new-log; fi
+    if [ -f new-log ]; then host_output < new-log; fi
     cat >/dev/null ;;
   shell)
     if [ "$2" = "-e" ]; then echo 'Ready for input'; tee -a terminal-input; exit; fi
     [ "$2" = -T ] || exit 2
+    case "$3" in
+      'echo; '*) printf '\r\n'; set -- "$1" "$2" "${3#echo; }" ;;
+    esac
     # Emulate the device-side checks without running Android commands on the host.
     case "$3" in
       's=$(getprop ro.serialno); '*)
@@ -197,15 +211,15 @@ case "$1" in
         if [ -e late-ready ]; then
           touch pending
           read -r stop || exit 1
-          echo 'READY 300 150'
+          printf 'READY 300 150\r\n'
         else
-          echo 'READY 300 150'
+          printf 'READY 300 150\r\n'
           read -r stop || exit 1
         fi
-        if [ -e restore-error ]; then echo TOUCHES_RESTORE_FAILED; fi
+        if [ -e restore-error ]; then printf 'TOUCHES_RESTORE_FAILED\r\n'; fi
         [ "$stop" = STOP ] || exit 1
-        echo "MP4 $(wc -c <movie.mp4 | tr -d ' ')"
-        cat movie.mp4
+        printf 'MP4 %s\r\n' "$(wc -c <movie.mp4 | tr -d ' ')"
+        host_output < movie.mp4
         if [ -e fail-final ]; then touch probe-error; fi
         if [ -e late-exit ]; then exit 1; fi ;;
       "stat -Lc '%f|%s|%Y|%d:%i:%y:%z' '/data/app/dev.b/base.apk'")
@@ -221,6 +235,7 @@ case "$1" in
       "stat -c '%f|%s|%Y|%d:%i:%y:%z' '/sample."*|"exec 3< '/sample."*)
         case "$3" in
           *sample.png*) sample=sample.png ;;
+          *sample.mp4*) sample=sample.mp4 ;;
           *sample.pdf*) sample=sample.pdf ;;
           *sample.webm*) sample=sample.webm ;;
           *sample.wav*) sample=sample.wav ;;
@@ -233,7 +248,7 @@ case "$1" in
           *) # Run the actual range guard and pipeline with a local sample descriptor.
             identity="$identity" /bin/sh -c '
               stat() { [ "$3" = /proc/self/fd/0 ] && echo "81b4|$identity"; }
-              exec 3< "$1" || exit 1; '"${3#*; }" sh "$sample" ;;
+              exec 3< "$1" || exit 1; '"${3#*; }" sh "$sample" | host_output ;;
         esac ;;
       "stat -c '%f|%s|%Y|%d:%i:%y:%z' "*|"current=\$(stat -c '%f|%s|%Y|%d:%i:%y:%z' "*)
         # Exercise the actual comparison and command choice with simulated lstat and removal.
@@ -433,7 +448,7 @@ case "$1" in
           esac
         fi
         if [ -e listing ]; then cat listing; else printf '81b4|10|20|./A.txt\n81b4|10|20|./B.txt\n'; fi ;;
-      'head -c '*) delay_if_requested; if [ -e new-inode ]; then echo "new-secret"; elif [ -f preview-text ]; then cat preview-text; else echo "preview of $3"; fi ;;
+      'head -c '*) delay_if_requested; if [ -e new-inode ]; then echo "new-secret"; elif [ -f preview-text ]; then host_output < preview-text; else echo "preview of $3"; fi ;;
       *"$PWD/device/"*)
         # macOS mv lacks Android toybox's -T (treat destination as a file).
         /bin/sh -c 'stat() {

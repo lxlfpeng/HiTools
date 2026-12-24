@@ -1,11 +1,13 @@
 import { execFile, spawn } from 'node:child_process'
 import { pipeline } from 'node:stream/promises'
+import { buffer } from 'node:stream/consumers'
 import { createReadStream, createWriteStream } from 'node:fs'
 import { lstat } from 'node:fs/promises'
 import type { BigIntStats } from 'node:fs'
 import { posix } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { readPerformance } from './performance.ts'
+import { markedShell, shellBytes } from './binaryShell.ts'
 import { apkPaths, devices, displayGeometry, packageId, quote, remotePath } from './protocol.ts'
 import type { NativeTextStyle, Package, StreamKind } from '../../shared/adb'
 
@@ -131,8 +133,11 @@ export function client(
   }
   const fileShell = async (file: string, cmd: string) => shell(await fileCommand(file, cmd))
   const mutateFile = async (file: string, cmd: string) => mutationShell(await fileCommand(file, cmd))
-  function streamFile(cmd: string) {
-    const proc = spawn(path, [...args(), ...shellArgs(cmd)], { windowsHide: true })
+  function streamFile(cmd: string, output: 'shell' | 'binary' = 'shell') {
+    // On Windows shell -T can still translate LF to CRLF on host stdout.
+    // exec-out preserves bytes but merges stderr and lacks a remote exit status.
+    const command = output === 'binary' ? ['exec-out', 'exec 2>/dev/null; ' + cmd] : shellArgs(cmd)
+    const proc = spawn(path, [...args(), ...command], { windowsHide: true })
     let detail = ''
     proc.stderr.on('data', (data) => {
       if (detail.length < 500) detail += data
@@ -146,7 +151,13 @@ export function client(
     return { proc, finished }
   }
   async function transfer(remote: string, local: string, push: boolean, signal?: AbortSignal) {
-    const cmd = await fileCommand(remote, (push ? 'cat > ' : 'cat ') + quote(remote))
+    // Windows shell stdin can fold CRLF and stop at Ctrl-Z. Encode only
+    // run-as uploads, which cannot use the regular ADB sync protocol.
+    const encode = push && process.platform === 'win32'
+    const cmd = await fileCommand(
+      remote,
+      (encode ? 'base64 -d > ' : push ? 'cat > ' : 'cat ') + quote(remote)
+    )
     if (!cmd.startsWith('run-as ')) {
       await run(
         path,
@@ -157,10 +168,15 @@ export function client(
       )
       return
     }
-    const { proc, finished } = streamFile(cmd)
+    const { proc, finished } = streamFile(push ? cmd : markedShell(cmd))
     const io = push
-      ? pipeline(createReadStream(local), proc.stdin)
-      : pipeline(proc.stdout, createWriteStream(local, { flags: 'wx' }), { signal })
+      ? pipeline(createReadStream(local, { encoding: encode ? 'base64' : undefined }), proc.stdin)
+      : pipeline(
+          proc.stdout,
+          (source) => shellBytes(source, finished),
+          createWriteStream(local, { flags: 'wx' }),
+          { signal }
+        )
     if (push) proc.stdout.resume()
     else proc.stdin.end()
     try {
@@ -358,7 +374,8 @@ export function client(
   }
 
   async function preview(file: string) {
-    const data = await bin(['shell', '-T', await fileCommand(file, 'head -c 4194305 ' + quote(file))])
+    const cmd = await fileCommand(file, 'head -c 4194305 ' + quote(file))
+    const data = await buffer(shellBytes([await bin(['shell', '-T', markedShell(cmd)])]))
     const type = isPng(data)
       ? 'png'
       : data[0] === 255 && data[1] === 216
@@ -375,7 +392,19 @@ export function client(
   }
 
   function stream(kind: StreamKind, since?: string) {
-    const cmd = kind === 'shell' ? ['shell', '-e', 'none', '-tt'] : ['logcat', '-B', '-T', since ?? '300']
+    // adb logcat itself uses the shell text output path, even with -B.
+    const cmd =
+      kind === 'shell'
+        ? ['shell', '-e', 'none', '-tt']
+        : [
+            'exec-out',
+            'exec 2>/dev/null; export ANDROID_LOG_TAGS=' +
+              quote(process.env.ANDROID_LOG_TAGS ?? '') +
+              '; exec logcat',
+            '-B',
+            '-T',
+            since ?? '300'
+          ]
     return spawn(path, [...args(), ...cmd], { windowsHide: true })
   }
   async function apks(pkg: string, user: string) {

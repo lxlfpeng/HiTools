@@ -2773,7 +2773,7 @@ test('Logcat resumes from the last nanosecond and recovers more than 300 records
   await write('new-log', Buffer.concat([logPacket('preserved'), ...packets]))
   await button('继续').click()
   await panel.getByText('352 / 352 条').waitFor()
-  const commands = (await read('commands')).split('\n').filter((line) => line.startsWith('logcat -B'))
+  const commands = (await read('commands')).match(/logcat -B -T [\d.]+/g)
   assert.deepEqual(commands, [
     'logcat -B -T 300',
     'logcat -B -T ' + logPacket('preserved').readUInt32LE(12) + '.266123455'
@@ -3481,6 +3481,37 @@ test('image preview loads from the selected device and releases its media URL', 
     .waitFor()
   assert.equal(await app.evaluate(async ({ net }, url) => (await net.fetch(url)).status, url), 404)
 })
+
+test('Windows media preview preserves LF and CRLF bytes in a video range', async () => {
+  await write('sample.mp4', Buffer.from([1, 0, 10, 13, 10, 255, 2]))
+  const url = await run('review', 'media', '/sample.mp4')
+  try {
+    const bytes = await app.evaluate(async ({ net }, url) => {
+      const res = await net.fetch(url, { headers: { Range: 'bytes=1-5' } })
+      return Array.from(new Uint8Array(await res.arrayBuffer()))
+    }, url)
+    assert.deepEqual(bytes, [0, 10, 13, 10, 255])
+  } finally {
+    await run('review', 'closeMedia', url)
+  }
+})
+
+for (const [ext, kind] of [
+  ['png', '图片'],
+  ['mp4', '视频']
+]) {
+  test('media preview reports undecodable ' + ext + ' instead of a blank pane', async () => {
+    const name = 'sample.' + ext
+    await write(name, 'invalid')
+    await write('listing', '81b4|7|20|./' + name + '\n')
+    await tab('文件')
+    await text(name).click()
+    await panel
+      .locator('.device-preview')
+      .getByText('无法预览' + kind, { exact: false })
+      .waitFor()
+  })
+}
 
 test('media preview streams byte ranges and renders PDF, video and audio controls', async () => {
   await write('listing', ['pdf', 'wav', 'webm'].map((ext) => '81b4|1200|20|./sample.' + ext + '\n').join(''))

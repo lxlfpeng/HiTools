@@ -79,15 +79,30 @@ export function FilePreview({
       release()
     }
   }, [serial, path, kind, listed])
-  if (!file || file.dir || !data)
+  if (!file || file.dir || !data || error)
     return (
       <div className="device-placeholder">
         {!file ? '未选择文件' : file.dir ? '暂无预览' : error || '正在加载…'}
       </div>
     )
-  if (data.image || kind === 'image') return <ImageViewer theme={theme} image={data.image || data.url!} />
+  if (data.image || kind === 'image')
+    return (
+      <ImageViewer
+        theme={theme}
+        image={data.image || data.url!}
+        onCreate={(viewer) => viewer.on('error', () => fail('无法预览图片，请检查设备连接或下载后查看。'))}
+      />
+    )
   if (kind === 'pdf') return <iframe title={file.name} src={data.url} />
-  if (kind === 'video') return <VideoPlayer theme={theme} url={data.url} hotkey={false} />
+  if (kind === 'video')
+    return (
+      <VideoPlayer
+        theme={theme}
+        url={data.url}
+        hotkey={false}
+        onCreate={(player) => player.on('error', () => fail('无法预览视频，请检查设备连接或下载后播放。'))}
+      />
+    )
   if (kind === 'audio') return <Music name={file.name} url={data.url!} theme={theme} />
   const text = data.text || ''
   const format = previewFormat(path, text)

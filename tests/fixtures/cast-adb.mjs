@@ -47,6 +47,7 @@ if (cmd.includes('__CPU_END__'))
 
 if (cmd.includes('dev.hitools.device.Record ')) {
   fs.writeFileSync(path('separate-encoder'), '1')
+  if (cmd.startsWith('echo; ')) process.stdout.write('\n')
   process.stdout.write('READY 300 150\n')
   process.stdin.once('data', () => {
     const bytes = fs.readFileSync(path('movie.mp4'))
