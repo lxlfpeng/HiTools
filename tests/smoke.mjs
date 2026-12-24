@@ -84,6 +84,10 @@ try {
   const group = side('JSON 工具')
   assert.equal(await group.getAttribute('aria-expanded'), 'true')
   assert.equal(await nav.getByRole('button', { expanded: true }).count(), 6)
+  assert.equal(await nav.locator('.group-title').first().textContent(), 'Android 工具')
+  const androidTools = ['设备管理', 'APK 分析', '应用统计']
+  assert.deepEqual(await nav.locator('#tools-android .tool-item').allTextContents(), androidTools)
+  assert.deepEqual((await page.locator('.card b').allTextContents()).slice(0, 3), androidTools)
   assert.ok(await entry('颜色值转换').isVisible())
   assert.ok(await entry('图片 EXIF 查看').isVisible())
   assert.ok(await entry('图片压缩').isVisible())

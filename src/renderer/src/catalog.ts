@@ -25,12 +25,12 @@ import {
 import { lazy, type ComponentType } from 'react'
 
 export const groups = [
+  { id: 'android', title: 'Android 工具' },
   { id: 'data', title: 'JSON 工具' },
   { id: 'dev', title: '开发工具' },
   { id: 'string', title: '文本工具' },
   { id: 'security', title: '哈希工具' },
-  { id: 'generate', title: '生成工具' },
-  { id: 'android', title: 'Android 工具' }
+  { id: 'generate', title: '生成工具' }
 ] as const
 
 export interface Tool {
@@ -46,6 +46,38 @@ export interface Tool {
 }
 
 export const tools: Tool[] = [
+  {
+    id: 'adb',
+    title: '设备管理',
+    group: 'android',
+    icon: Smartphone,
+    accent: 'green',
+    summary: '管理设备、应用与文件',
+    keywords:
+      'adb管理 设备连接 无线调试 android 安卓 安装 截图 apk 概览 进程 性能 终端 布局 屏幕 实时投屏 scrcpy 截屏 录屏 MP4 日志 logcat shell',
+    view: lazy(() => import('./features/adb/Adb'))
+  },
+  {
+    id: 'apk',
+    title: 'APK 分析',
+    group: 'android',
+    icon: PackageSearch,
+    accent: 'green',
+    summary: '查看应用信息、SDK、原生库与签名',
+    keywords:
+      'Android 安装包 apk apks apkm xapk libchecker 组件 权限 证书 so ABI 加固 安全特征 root 反调试 规则管理',
+    view: lazy(() => import('./features/apk/Apk'))
+  },
+  {
+    id: 'stats',
+    title: '应用统计',
+    group: 'android',
+    icon: ChartNoAxesColumn,
+    accent: 'green',
+    summary: '扫描设备应用，查看 SDK 覆盖率和使用列表',
+    keywords: 'Android ADB 全设备 批量扫描 SDK 统计 聚合 LibChecker Native 库 权限 加固 安全特征',
+    view: lazy(() => import('./features/stats/Stats'))
+  },
   {
     id: 'json',
     title: 'JSON 格式化',
@@ -199,38 +231,6 @@ export const tools: Tool[] = [
     keywords:
       'uuid生成器 guid random v4 v1 cuid2 ulid snowflake 雪花算法 mongodb objectid 唯一标识符 shengcheng',
     view: lazy(() => import('./features/ids/IdGenerator'))
-  },
-  {
-    id: 'adb',
-    title: '设备管理',
-    group: 'android',
-    icon: Smartphone,
-    accent: 'green',
-    summary: '管理设备、应用与文件',
-    keywords:
-      'adb管理 设备连接 无线调试 android 安卓 安装 截图 apk 概览 进程 性能 终端 布局 屏幕 实时投屏 scrcpy 截屏 录屏 MP4 日志 logcat shell',
-    view: lazy(() => import('./features/adb/Adb'))
-  },
-  {
-    id: 'apk',
-    title: 'APK 分析',
-    group: 'android',
-    icon: PackageSearch,
-    accent: 'green',
-    summary: '查看应用信息、SDK、原生库与签名',
-    keywords:
-      'Android 安装包 apk apks apkm xapk libchecker 组件 权限 证书 so ABI 加固 安全特征 root 反调试 规则管理',
-    view: lazy(() => import('./features/apk/Apk'))
-  },
-  {
-    id: 'stats',
-    title: '应用统计',
-    group: 'android',
-    icon: ChartNoAxesColumn,
-    accent: 'green',
-    summary: '扫描设备应用，查看 SDK 覆盖率和使用列表',
-    keywords: 'Android ADB 全设备 批量扫描 SDK 统计 聚合 LibChecker Native 库 权限 加固 安全特征',
-    view: lazy(() => import('./features/stats/Stats'))
   }
 ]
 
