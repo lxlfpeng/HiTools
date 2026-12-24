@@ -2728,7 +2728,7 @@ test('log views switch, filter, copy by context menu and clear only the local di
   await button('自动换行').click()
   await text('test warning').click({ button: 'right' })
   await checkMenuColors()
-  await page.getByRole('menuitem', { name: '复制' }).waitFor()
+  await page.getByRole('menuitem', { name: '复制', exact: true }).waitFor()
   await page.getByRole('menuitem', { name: '清屏' }).click()
   await until(async () => (await panel.locator('.luna-logcat-message').count()) === 0)
   assert.doesNotMatch(await read('commands'), /logcat -c/)
@@ -6661,5 +6661,257 @@ test('device statistics reads live features after a temporary inventory outage b
   } finally {
     await rm(file('service-error'), { force: true })
     await rm(file('fast-rows'), { force: true })
+  }
+})
+
+test('log lab selects restarted apps, navigates highlights, edits saved filters and inspects JSON', async () => {
+  await write('ps', '42 10001 u0_a1 2048 00:00:12 dev.a:push\n')
+  await write(
+    'initial-log',
+    Buffer.concat([
+      logPacket('{"token":"abc","ok":true}', { pid: 42, tag: 'Api' }),
+      logPacket('token expired', { pid: 88, uid: 10001, tag: 'Api' }),
+      logPacket('token heartbeat', { pid: 42, tag: 'Health' }),
+      logPacket('ignore', { pid: 55, uid: 110001, tag: 'Other' })
+    ])
+  )
+  await tab('日志')
+  await button('选择日志应用').click()
+  await dialog().getByPlaceholder('搜索应用名称或包名').fill('dev.a')
+  await dialog().getByRole('button', { name: /First/ }).click()
+  await panel.getByText('3 / 4 条').waitFor()
+  const q = panel.getByPlaceholder('过滤', { exact: true })
+  await q.fill('token -tag:Health')
+  await panel.getByText('2 / 4 条').waitFor()
+  await button('下一个匹配').click()
+  await panel.locator('.log-current mark').first().waitFor()
+  await panel.locator('.log-current .luna-logcat-message').dblclick()
+  await dialog().getByText('JSON', { exact: true }).waitFor()
+  assert.match(await dialog().locator('pre').textContent(), /\n  "ok": true/)
+  await page.keyboard.press('Escape')
+  await button('正则表达式').click()
+  await q.fill('[')
+  await panel.getByText(/正则表达式无效/).waitFor()
+  await q.fill('token\\s+expired')
+  await panel.getByText('1 / 4 条').waitFor()
+  await button('常用过滤').click()
+  await dialog().getByPlaceholder('过滤条件名称').fill('会话失效')
+  await dialog().getByRole('button', { name: '保存当前条件' }).click()
+  await button('重置过滤').click()
+  await panel.getByText('4 / 4 条').waitFor()
+  await button('常用过滤').click()
+  await dialog().getByRole('button', { name: '会话失效', exact: true }).click()
+  await panel.getByText('1 / 4 条').waitFor()
+  await button('重置过滤').click()
+  await text('token expired').click({ button: 'right' })
+  await moreItem('排除此标签').click()
+  await panel.getByText('2 / 4 条').waitFor()
+})
+test('log lab folds crashes, jumps between incidents and highlights without filtering', async () => {
+  await write(
+    'initial-log',
+    Buffer.concat([
+      logPacket('FATAL EXCEPTION: main', { tag: 'AndroidRuntime', priority: 6 }),
+      logPacket('Process: dev.a, PID: 123', { tag: 'AndroidRuntime', priority: 6 }),
+      logPacket('java.lang.IllegalStateException: token expired', { tag: 'AndroidRuntime', priority: 6 }),
+      logPacket('  at dev.a.Main.run(Main.java:11)', { tag: 'AndroidRuntime', priority: 6 }),
+      logPacket('network connected', { tag: 'Net' }),
+      logPacket('ANR in dev.a', { tag: 'ActivityManager', priority: 6 }),
+      logPacket('Reason: Input dispatching timed out', { tag: 'ActivityManager', priority: 6 })
+    ])
+  )
+  await tab('日志')
+  await panel.getByText('7 / 7 条').waitFor()
+  await button('高亮与排除').click()
+  await dialog().getByLabel('高亮关键词').fill('main,network')
+  await dialog().getByRole('button', { name: '确定' }).click()
+  await panel.getByText('7 / 7 条').waitFor()
+  assert.ok((await panel.locator('mark').count()) >= 2)
+  await button('只看异常').click()
+  await panel.getByText('6 / 7 条').waitFor()
+  await button('下一个异常').click()
+  await panel
+    .locator('.log-current')
+    .getByText(/FATAL EXCEPTION/)
+    .waitFor()
+  await panel.getByRole('button', { name: '展开 Java 堆栈' }).click()
+  await panel
+    .getByText(/Main.java:11/)
+    .first()
+    .waitFor()
+  await button('下一个异常').click()
+  await panel
+    .locator('.log-current')
+    .getByText(/ANR in dev.a/)
+    .waitFor()
+})
+
+test('log lab follows the foreground, scrolls without losing an anchor and inspects XML', async () => {
+  const packets = Array.from({ length: 460 }, (_, i) =>
+    logPacket('request ' + i + '  ·  GET /api/records?page=' + i, { pid: 1, tag: 'HttpClient', priority: 4 })
+  )
+  packets.push(logPacket('<view><size>42</size></view>', { pid: 1, tag: 'Layout' }))
+  await write('initial-log', Buffer.concat(packets))
+  await write('waitlog')
+  await write('delayed-log', logPacket('updated', { pid: 1 }))
+  await tab('日志')
+  await button('选择日志应用').click()
+  await dialog().getByRole('button', { name: '跟随前台' }).click()
+  await panel.getByText('461 / 461 条').waitFor()
+  await until(async () => (await panel.getByPlaceholder('包名', { exact: true }).inputValue()) === 'dev.a')
+  const viewport = panel.locator('.luna-virtual-list')
+  const last = text('<view><size>42</size></view>')
+  await last.waitFor()
+  await last.dblclick()
+  await dialog().getByText('XML', { exact: true }).waitFor()
+  assert.match(await dialog().locator('pre').textContent(), /\n  <size>/)
+  await page.keyboard.press('Escape')
+  await viewport.evaluate((el) => {
+    el.scrollTop = 0
+  })
+  await button('恢复跟随').waitFor()
+  await rm(file('waitlog'))
+  await panel.getByText('462 / 462 条').waitFor()
+  assert.equal(await viewport.evaluate((el) => el.scrollTop), 0)
+  assert.ok((await viewport.locator('.luna-logcat-entry').count()) < 100)
+  await button('滚动到底部').click()
+  await text('updated').waitFor()
+  await button('下一个匹配').click()
+  await panel
+    .locator('.log-current')
+    .getByText(/request 0 /)
+    .waitFor()
+  await button('上一个匹配').click()
+  await panel.locator('.log-current').getByText('updated').waitFor()
+})
+
+test('log lab handles a single multiline crash, literal highlight jumps and regex over a full buffer', async () => {
+  const crash =
+    'FATAL EXCEPTION: main\nProcess: dev.a, PID: 42\njava.lang.RuntimeException: multiline marker\n    at dev.a.Main.run(Main.java:4)'
+  await write(
+    'initial-log',
+    Buffer.concat([
+      logPacket(crash, { tag: 'AndroidRuntime', priority: 6 }),
+      ...Array.from({ length: 9500 }, (_, i) => logPacket('event ' + i))
+    ])
+  )
+  await tab('日志')
+  await panel.getByText('9501 / 9501 条').waitFor({ timeout: 12000 })
+  await button('上一个异常').click()
+  await panel.getByRole('button', { name: '展开 Java 堆栈' }).click()
+  await panel
+    .getByText(/multiline marker/)
+    .first()
+    .waitFor()
+  await button('正则表达式').click()
+  await panel.getByPlaceholder('过滤', { exact: true }).fill('^event 94\\d\\d$')
+  await panel.getByText('100 / 9501 条').waitFor()
+  await button('下一个匹配').click()
+  await panel.locator('.log-current mark').filter({ hasText: 'event 9400' }).waitFor()
+})
+test('log lab imports offline, filters by time and reopens local favorites', async () => {
+  await page.getByLabel('选择设备').selectOption('192.168.0.2:5555')
+  await page.getByRole('button', { name: '离线日志' }).click()
+  const logs = page.locator('.device-logs')
+  const sample =
+    '2025-02-03 11:22:33.000 123 44 I Hello: first message\n2025-02-03 11:23:00.000 123 44 I Hello: second message'
+  await logs
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'example.log', mimeType: 'text/plain', buffer: Buffer.from(sample) })
+  await logs.getByText('2 / 2 条').waitFor()
+  await logs.getByTitle('日志时间范围').click()
+  const dialog = page.getByRole('dialog', { name: '日志时间范围' })
+  await dialog.getByLabel('开始时间').fill('2025-02-03T11:22:55')
+  await dialog.getByRole('button', { name: '确定' }).click()
+  await logs.getByText('1 / 2 条').waitFor()
+  await logs.getByText('second message').click({ button: 'right' })
+  await page.getByText('收藏这条日志', { exact: true }).click()
+  await logs.getByTitle('查看收藏日志').click()
+  await logs.getByText('1 / 1 条').waitFor()
+  await logs.getByText('second message').click({ button: 'right' })
+  await page.getByText('取消收藏', { exact: true }).click()
+  await logs.getByText('0 / 0 条').waitFor()
+})
+test('log lab keeps verified system ANRs, uses inline picker and restores each source filter', async () => {
+  await write('ps', '42 10001 u0_a1 2048 00:00:12 dev.a\n845 1000 system 2048 00:00:12 system_server\n')
+  await write(
+    'initial-log',
+    Buffer.concat([
+      logPacket('app message', { pid: 42, uid: 10001, tag: 'Api' }),
+      logPacket('other message', { pid: 88, uid: 10002, tag: 'ApiClient' }),
+      ...['ANR in dev.a', 'PID: 42', 'Reason: Input dispatching timed out'].map((x) =>
+        logPacket(x, { pid: 845, uid: 1000, tag: 'ActivityManager', priority: 6 })
+      )
+    ])
+  )
+  await tab('日志')
+  await panel.getByText('5 / 5 条').waitFor()
+  const pkg = panel.getByPlaceholder('包名', { exact: true })
+  const q = panel.getByPlaceholder('过滤', { exact: true })
+  const picker = button('选择日志应用')
+  assert.ok((await picker.boundingBox()).x > (await pkg.boundingBox()).x)
+  await picker.click()
+  await dialog().getByRole('button', { name: /First/ }).click()
+  await panel.getByText('4 / 5 条').waitFor()
+  await panel.getByText('异常 1').waitFor()
+  await panel.locator('.log-package img').waitFor()
+  assert.match(await panel.locator('.log-package').getAttribute('title'), /First.*dev.a/)
+  await q.fill('message')
+  await panel.getByTitle('查看收藏日志').click()
+  await q.fill('only favorite')
+  await panel.getByTitle('退出收藏').click()
+  assert.equal(await pkg.inputValue(), 'dev.a')
+  assert.equal(await q.inputValue(), 'message')
+  await panel.getByTitle('查看收藏日志').click()
+  assert.equal(await q.inputValue(), 'only favorite')
+  await panel.getByTitle('退出收藏').click()
+  await panel.getByTitle('清除应用过滤').click()
+  assert.equal(await pkg.inputValue(), '')
+  await q.fill('')
+  await text('app message').click({ button: 'right' })
+  await moreItem('只看此标签').click()
+  await panel.getByText('1 / 5 条').waitFor()
+  await panel.getByPlaceholder('标签', { exact: true }).fill('Ap')
+  await panel.getByText('2 / 5 条').waitFor()
+})
+test('log lab keeps one favorite when package metadata is resolved after the click', async () => {
+  await write('ps', '123 10001 u0_a1 2048 00:00:12 dev.a\n')
+  await hold(() => tab('日志'))
+  try {
+    await text('preserved').click({ button: 'right' })
+    await moreItem('收藏这条日志').click()
+    await panel.getByText('收藏 1').waitFor()
+  } finally {
+    await release()
+  }
+  await panel.locator('.luna-logcat-package').filter({ hasText: 'dev.a' }).waitFor()
+  await panel.getByTitle('已收藏').waitFor()
+  await text('preserved').click({ button: 'right' })
+  await moreItem('取消收藏').click()
+  await panel.getByText('收藏 0').waitFor()
+})
+test('log lab retains the imported file, scroll position and query across device switches', async () => {
+  const logs = page.locator('.device-logs:visible')
+  const picker = page.getByLabel('选择设备')
+  await picker.selectOption('192.168.0.2:5555')
+  await page.getByRole('button', { name: '离线日志', exact: true }).click()
+  const buffer = Buffer.from(Array.from({ length: 500 }, (_, i) => 'request ' + i).join('\n'))
+  await logs.locator('input[type=file]').setInputFiles({ name: 'review.log', mimeType: 'text/plain', buffer })
+  await logs.getByText('500 / 500 条').waitFor()
+  const q = logs.getByPlaceholder('过滤', { exact: true })
+  await q.fill('request')
+  const viewport = logs.locator('.luna-virtual-list')
+  await viewport.evaluate((el) => {
+    el.scrollTop = 840
+  })
+  await logs.getByText('恢复跟随').waitFor()
+  const first = await logs.locator('.luna-logcat-entry').first().getAttribute('data-id')
+  for (const serial of ['review', '192.168.0.2:5555']) {
+    await picker.selectOption(serial)
+    await logs.getByText('500 / 500 条').waitFor()
+    assert.equal(await q.inputValue(), 'request')
+    await until(
+      async () => (await logs.locator('.luna-logcat-entry').first().getAttribute('data-id')) === first
+    )
   }
 })

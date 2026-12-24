@@ -232,7 +232,8 @@ export interface AdbResults {
   clear: string
   uninstall: string
   exportApk: string
-  processes: { user: string; rows: ProcessRow[]; packageRevision: number }
+  logForeground: { user?: string; pkg: string }
+  processes: { user: string; rows: ProcessRow[]; packageRevision: number; uids?: Record<string, string> }
   sample: Sample
   perfControl: PerfView
   perfHistory: PerfMeta[]
@@ -255,6 +256,7 @@ export interface AdbResults {
 export type AdbAction = keyof AdbResults
 export type StreamKind = 'shell' | 'logcat'
 export interface LogcatEntry {
+  uid?: string
   seconds: number
   nanos: number
   pid: string

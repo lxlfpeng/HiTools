@@ -17,6 +17,7 @@ import { Performance } from './Performance'
 import { Layout } from './Screen'
 import { Shell } from './Streams'
 import { Logs } from './Logs'
+import { LogLibrary, useLogLibrary } from './useLogLibrary'
 import './streams.scss'
 import './adb.scss'
 
@@ -46,6 +47,8 @@ function state(d: Device) {
 
 export default function Adb() {
   const visible = useApp((s) => s.routes[s.cursor] === 'adb')
+  const logs = useLogLibrary()
+  const [offlineLogs, showOfflineLogs] = useState(false)
   const [perfHistory, showPerfHistory] = useState(false)
   const [managing, setManaging] = useState(false)
   const [selectedTab, setTab] = useState<Page>('概览')
@@ -284,48 +287,71 @@ export default function Adb() {
         </div>
       )}
       {visible && library.viewer && <CaptureHistory library={library} />}
-      {online ? (
-        <PackageReports.Provider value={receiveReport}>
-          <Panels
-            key={JSON.stringify([path, serial, device.sessionId])}
-            serial={serial}
-            sessionId={device.sessionId}
-            tab={tab}
-            setTab={setTab}
-            visible={visible}
-            controls={{ busy, action, library }}
-          />
-        </PackageReports.Provider>
-      ) : (
-        <>
-          <div className="adb-bar overview-tools">
-            <AdbCliButton busy={busy} action={action} />
-            <HistoryButton library={library} />
-            <button onClick={() => showPerfHistory(true)}>性能历史</button>
-            {perfHistory && visible && <PerfHistory close={() => showPerfHistory(false)} />}
-          </div>
-          <div className="adb-empty">
-            <Smartphone size={42} />
-            <h2>{busy ? '正在连接…' : hint}</h2>
-            <p>
-              {failure ? '请在 ADB 设置中检查来源并测试连接。' : '开启 USB 调试并连接设备，或使用无线调试。'}
-            </p>
-            <div className="adb-bar">
-              <button onClick={() => show('pair')} disabled={busy}>
-                <QrCode size={15} />
-                无线配对
+      <LogLibrary.Provider value={logs}>
+        {online ? (
+          <PackageReports.Provider value={receiveReport}>
+            <Panels
+              key={JSON.stringify([path, serial, device.sessionId])}
+              serial={serial}
+              sessionId={device.sessionId}
+              tab={tab}
+              setTab={setTab}
+              visible={visible}
+              controls={{ busy, action, library }}
+            />
+          </PackageReports.Provider>
+        ) : (
+          <>
+            <div className="adb-bar overview-tools">
+              <AdbCliButton busy={busy} action={action} />
+              <HistoryButton library={library} />
+              <button onClick={() => showPerfHistory(true)}>性能历史</button>
+              <button
+                onClick={() => {
+                  if (offlineLogs || logs.file) {
+                    logs.reset()
+                    showOfflineLogs(false)
+                  } else {
+                    showOfflineLogs(true)
+                    setTab('日志')
+                  }
+                }}
+              >
+                {offlineLogs || logs.file ? '关闭离线日志' : '离线日志'}
               </button>
-              <button onClick={() => show('connect')} disabled={busy}>
-                <Wifi size={15} />
-                无线连接
-              </button>
-              <button onClick={() => show('settings')} disabled={busy}>
-                ADB 设置
-              </button>
+              {perfHistory && visible && <PerfHistory close={() => showPerfHistory(false)} />}
             </div>
-          </div>
-        </>
-      )}
+            {offlineLogs || !!logs.file ? (
+              <Target.Provider value={{ serial: '', active: visible }}>
+                <Logs />
+              </Target.Provider>
+            ) : (
+              <div className="adb-empty">
+                <Smartphone size={42} />
+                <h2>{busy ? '正在连接…' : hint}</h2>
+                <p>
+                  {failure
+                    ? '请在 ADB 设置中检查来源并测试连接。'
+                    : '开启 USB 调试并连接设备，或使用无线调试。'}
+                </p>
+                <div className="adb-bar">
+                  <button onClick={() => show('pair')} disabled={busy}>
+                    <QrCode size={15} />
+                    无线配对
+                  </button>
+                  <button onClick={() => show('connect')} disabled={busy}>
+                    <Wifi size={15} />
+                    无线连接
+                  </button>
+                  <button onClick={() => show('settings')} disabled={busy}>
+                    ADB 设置
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </LogLibrary.Provider>
       {dialog === 'settings' && (
         <AdbSettings
           path={path}

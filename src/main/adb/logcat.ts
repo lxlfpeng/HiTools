@@ -21,7 +21,9 @@ export function logcatDecoder() {
       if (separator > 0 && level && level !== ' ') {
         const seconds = data.readUInt32LE(pos + 12)
         const nanos = data.readUInt32LE(pos + 16)
+        const uid = header >= 28 ? data.readUInt32LE(pos + 24) : 0xffffffff
         entries.push({
+          uid: uid === 0xffffffff ? undefined : String(uid),
           seconds,
           nanos,
           pid: String(data.readUInt32LE(pos + 4)),

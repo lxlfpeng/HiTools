@@ -1,7 +1,6 @@
 import { useEffect, useState, useMemo } from 'react'
-import { ChevronLeft, MonitorSmartphone, Scan, Trash2, Download } from 'lucide-react'
+import { ChevronLeft, Trash2, Download } from 'lucide-react'
 import { FlatDialog } from '../../components/FlatDialog'
-import type { AdbResults } from '../../../../shared/adb'
 import {
   aggregate,
   duration,
@@ -15,89 +14,28 @@ import {
   type PerfMeta,
   type Recording
 } from '../../../../shared/performance'
-import { bridge, reason, matches } from './common'
-import { iconUrl } from './iconUrl'
+import { bridge, reason } from './common'
+import { AppPicker } from './AppPicker'
 import { PerfCards } from './PerfCards'
 
 type Props = { options: PerfOptions; set: (next: PerfOptions) => void; close: () => void }
 export function PerfPicker({ serial, options, set, close }: Props & { serial: string }) {
-  const [apps, update] = useState<AdbResults['processApps']>()
-  const [q, search] = useState('')
-  const [error, fail] = useState('')
-  useEffect(() => {
-    let closed = false
-    bridge
-      .run(serial, 'processApps')
-      .then((data) => {
-        if (!closed) update(data)
-      })
-      .catch((e) => fail(reason(e)))
-    return () => {
-      closed = true
-    }
-  }, [serial])
-  const rows = useMemo(
-    () =>
-      apps?.rows
-        .filter((p) => matches((p.label || '') + ' ' + p.id, q))
-        .sort(
-          (a, b) => Number(a.system) - Number(b.system) || (a.label || a.id).localeCompare(b.label || b.id)
-        ),
-    [q, apps]
-  )
   const base = { groups: options.groups, interval: options.interval }
   return (
-    <FlatDialog title="选择监控对象" width={480} onCancel={close}>
-      <div className="perf-dialog">
-        <div className="perf-modes">
-          <button
-            onClick={() =>
-              set({
-                ...base,
-                mode: 'device',
-                groups: base.groups.some((g) => g !== 'heap') ? base.groups : ['memory']
-              })
-            }
-          >
-            <MonitorSmartphone size={16} />
-            整机监控
-          </button>
-          <button onClick={() => set({ ...base, mode: 'follow' })}>
-            <Scan size={16} />
-            跟随前台
-          </button>
-        </div>
-        <input
-          className="rename-field"
-          placeholder="搜索应用名称或包名"
-          value={q}
-          onChange={(e) => search(e.target.value)}
-        />
-        <div className="perf-list">
-          {error ||
-            (!rows
-              ? '正在读取应用…'
-              : !rows.length
-                ? '未找到匹配的应用'
-                : rows.map((p) => (
-                    <button
-                      key={p.id}
-                      className="perf-choice"
-                      onClick={() =>
-                        set({ ...base, mode: 'app', pkg: p.id, label: p.label, user: apps!.user })
-                      }
-                    >
-                      <img src={iconUrl(p)} width={30} height={30} />
-                      <span>
-                        {p.label || p.id}
-                        <small>{p.id}</small>
-                      </span>
-                      <small>{p.system ? '系统应用' : p.version}</small>
-                    </button>
-                  )))}
-        </div>
-      </div>
-    </FlatDialog>
+    <AppPicker
+      serial={serial}
+      close={close}
+      select={(choice) => {
+        if (choice === 'all')
+          set({
+            ...base,
+            mode: 'device',
+            groups: base.groups.some((g) => g !== 'heap') ? base.groups : ['memory']
+          })
+        else if (choice === 'follow') set({ ...base, mode: 'follow' })
+        else set({ ...base, mode: 'app', ...choice })
+      }}
+    />
   )
 }
 export function PerfSettings({ options, set, close }: Props) {

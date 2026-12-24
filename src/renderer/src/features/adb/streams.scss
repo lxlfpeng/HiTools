@@ -140,7 +140,7 @@
         flex: 1 1 0;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
-        word-break: break-all;
+        word-break: normal;
       }
     }
     .luna-logcat-I .luna-logcat-priority {
@@ -196,5 +196,252 @@
     border-top: 1px solid var(--luna-color-border);
     color: var(--hint);
     font-size: 12px;
+  }
+}
+
+.adb .device-logs {
+  .device-toolbar.log-tools {
+    height: 35px;
+    gap: 4px;
+    padding-inline: 7px;
+    button {
+      border-radius: 4px;
+      height: 24px;
+      min-width: 24px;
+      &[aria-pressed='true'] {
+        color: var(--primary);
+        background: var(--pressed);
+      }
+    }
+    .log-package {
+      display: flex;
+      align-items: center;
+      padding-left: 5px;
+      gap: 3px;
+      width: clamp(140px, 34cqw, 350px);
+      min-width: 110px;
+      height: 24px;
+      border: 1px solid var(--luna-color-border);
+      &:focus-within {
+        border-color: var(--primary);
+      }
+      img,
+      svg {
+        flex: none;
+      }
+      input[aria-label='包名']:not([type='checkbox']):not(.rename-field) {
+        flex: 1;
+        min-width: 0;
+        width: 0;
+        padding: 0;
+        border: 0;
+        outline: none;
+      }
+      button.log-clear-app {
+        min-width: 17px;
+        width: 17px;
+        height: 19px;
+        svg {
+          width: 13px;
+          height: 13px;
+        }
+      }
+      button.log-app {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 39px;
+        gap: 2px;
+        border-left: 1px solid var(--luna-color-border);
+        border-radius: 0;
+        height: 100%;
+        svg:last-child {
+          width: 12px;
+        }
+      }
+    }
+    .log-alerts {
+      width: auto;
+      padding: 0 6px;
+      span {
+        max-width: 14cqw;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+    }
+    .adb-filter {
+      width: clamp(74px, 12cqw, 145px);
+    }
+    .adb-filter[aria-label='PID'] {
+      width: 60px;
+    }
+    .log-search {
+      flex: 1;
+      min-width: 100px;
+    }
+    small {
+      color: var(--hint);
+    }
+  }
+  .adb-log {
+    display: flex;
+    font:
+      12px/19px ui-monospace,
+      SFMono-Regular,
+      Consolas,
+      monospace;
+    .luna-virtual-list {
+      flex: 1;
+      min-width: 0;
+      overflow: auto;
+      outline: none;
+      user-select: text;
+      overscroll-behavior: contain;
+    }
+    .luna-virtual-list-items {
+      position: absolute;
+      left: 0;
+    }
+    .luna-logcat-entry {
+      user-select: text;
+    }
+    .luna-logcat-tag,
+    .luna-logcat-package,
+    .luna-logcat-pid {
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
+    }
+    .luna-logcat-package {
+      color: var(--hint);
+    }
+    .luna-logcat-tag {
+      color: var(--primary);
+    }
+    .luna-logcat-pid {
+      flex: 0 0 11ch;
+    }
+    .log-current {
+      background: var(--pressed);
+      box-shadow: inset 3px 0 var(--primary);
+    }
+    .log-badge {
+      font: 600 11px/17px system-ui;
+      color: var(--error);
+      border: 1px solid currentColor;
+      border-radius: 4px;
+      padding: 0 4px;
+      flex: none;
+      cursor: pointer;
+    }
+    mark {
+      background: #ffe087;
+      color: #342310;
+      border-radius: 2px;
+      &[data-color='1'] {
+        background: #99e4c5;
+      }
+      &[data-color='2'] {
+        background: #ffafbc;
+      }
+      &[data-color='3'] {
+        background: #a9d6ff;
+      }
+      &[data-color='4'] {
+        background: #d4baff;
+      }
+      &[data-color='5'] {
+        background: #ffc495;
+      }
+    }
+  }
+  .log-status {
+    align-items: center;
+    min-height: 26px;
+    button {
+      color: var(--primary);
+    }
+    span:first-child {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+  }
+  @container (width < 760px) {
+    .device-toolbar.log-tools {
+      gap: 2px;
+      padding-inline: 3px;
+      .log-package {
+        width: clamp(115px, 24cqw, 175px);
+      }
+      .adb-filter {
+        width: 64px;
+      }
+      .adb-filter[aria-label='PID'] {
+        width: 47px;
+      }
+    }
+  }
+}
+.log-settings label {
+  align-items: center;
+  span {
+    min-width: 83px;
+  }
+  input {
+    flex: 1;
+  }
+}
+.log-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  input {
+    flex: 1;
+    min-width: 60px;
+  }
+  button[aria-pressed='true'] {
+    background: var(--pressed);
+    color: var(--primary);
+  }
+}
+.perf-dialog .log-preset {
+  flex: 1;
+  justify-content: flex-start;
+  border: 0;
+  background: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.log-detail {
+  overflow-wrap: anywhere;
+  pre {
+    user-select: text;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: var(--bg);
+    padding: 12px;
+    line-height: 1.6;
+    overflow: auto;
+    max-height: 54vh;
+    min-height: 90px;
+    margin: 0;
+    border-radius: 5px;
+  }
+}
+.adb .device-logs {
+  .log-status {
+    white-space: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    button {
+      flex: none;
+      &:hover {
+        text-decoration: underline;
+      }
+    }
+  }
+  .luna-logcat-date b {
+    color: #d99d23;
   }
 }

@@ -48,7 +48,17 @@ import { pairViaQr } from './qrPairing'
 import { createDeviceManager, deviceInfo, wirelessMode } from './deviceManager'
 import { changeQuickSetting, overview, overviewCommand } from './deviceOverview'
 import { openAdbCli, rootMode } from './overview'
-import { child, devices, packageId, processes, quote, remotePath, topCommand } from './protocol'
+import {
+  child,
+  devices,
+  metrics,
+  metricsFor,
+  packageId,
+  processes,
+  quote,
+  remotePath,
+  topCommand
+} from './protocol'
 import { client, deviceAt, isPng, run } from './client'
 import type {
   AdbAction,
@@ -641,7 +651,7 @@ export function installAdb(getWindow: () => BrowserWindow | null, initial: Appea
     // operations need no probe. Key and font commands verify in mutationShell.
     if (!['transfers', 'savePng', 'copyPng', 'key', 'font'].includes(action)) await adb.verifyTarget()
     const transfers = fileTransfers(win, serial, adb, confirm)
-    async function processList(user: string, monitor = false) {
+    async function processList(user: string, monitor = false, uids?: Record<string, string>) {
       const owners = adb.shell('pm list packages -U --user ' + user).catch(() => '')
       if (monitor) {
         const output = await adb.shell(topCommand).catch(() => '')
@@ -653,7 +663,16 @@ export function installAdb(getWindow: () => BrowserWindow | null, initial: Appea
         if (!monitor) throw error
         return ''
       })
-      const rows = processes(ps, await owners, user)
+      const packages = await owners
+      if (uids) {
+        // Only a unique package may stand in for a short-lived or newly started PID.
+        for (const match of packages.matchAll(/^package:(\S+)\s+uid:(\d+)\s*$/gm)) {
+          const [, pkg, uid] = match
+          if (packageId.test(pkg) && Math.floor(+uid / 100000) === +user)
+            uids[uid] = uid in uids && uids[uid] !== pkg ? '' : pkg
+        }
+      }
+      const rows = processes(ps, packages, user)
       if (!monitor) return rows
       const legacy = processes(await adb.shell('top -n 1').catch(() => ''), await owners, user, true)
       if (!rows.length && !legacy.length) throw Error('无法读取设备进程列表')
@@ -1034,11 +1053,17 @@ export function installAdb(getWindow: () => BrowserWindow | null, initial: Appea
           clearCachedUsage(cachedPackages(serial, user), pkg)
         return result
       }
+      case 'logForeground': {
+        const sample = metrics(await adb.shell(metricsFor(false, false, false, true), 3500))
+        return { user: sample.user, pkg: sample.foreground }
+      }
       case 'processes': {
         const user = await adb.currentUser()
+        const uids = arg === 'logs' ? {} : undefined
         return {
           user,
-          rows: await processList(user, arg === 'top'),
+          uids,
+          rows: await processList(user, arg === 'top', uids),
           packageRevision: session?.packageRevision ?? 0
         }
       }
