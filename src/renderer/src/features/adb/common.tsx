@@ -1,34 +1,12 @@
 import systemTheme from 'licia/theme'
 import { useApp } from '../../store'
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode
-} from 'react'
-import type { AdbAction, AdbResults, ProcessRow } from '../../../../shared/adb'
+import { useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import type { AdbAction, AdbResults } from '../../../../shared/adb'
 import { RefreshCw } from 'lucide-react'
 import { FlatDialog } from '../../components/FlatDialog'
+import { Target } from './deviceContext'
 
-export type ProcessLink = {
-  page: '应用' | '日志' | '文件' | '性能'
-  user: string
-  path?: string
-  system?: boolean
-} & ({ row: ProcessRow; pkg?: never } | { row?: never; pkg: string })
-export const Target = createContext<{
-  serial: string
-  active: boolean
-  sessionId?: number
-  link?: ProcessLink
-  navigate?: (target: ProcessLink) => void
-}>({
-  serial: '',
-  active: false
-})
+export { Target, type ProcessLink } from './deviceContext'
 export const bridge = window.desktop.adb
 export const reason = (err: unknown) =>
   String(err).replace(/^.*?invoking remote method .*?: (?:Error: )?|^Error: /, '')

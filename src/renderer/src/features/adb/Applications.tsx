@@ -1,8 +1,9 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useApp } from '../../store'
 import {
   Info,
+  Copy,
   Ban,
   CheckCircle,
   Trash2,
@@ -15,7 +16,6 @@ import {
   Activity,
   PanelsTopLeft,
   Link2,
-  ChevronDown,
   SlidersHorizontal,
   Download,
   Play,
@@ -32,8 +32,6 @@ import { Target, Filter, matches, Refresh, Status } from './common'
 import { PackageDialog, PackageIcons, PackageList, packageStatus } from './PackageViews'
 import { AppToolDialog, InstallDialog, type AppPanel } from './AppToolDialogs'
 import { usePackages } from './usePackages'
-
-type AppAction = (NonNullable<Action> & { icon?: ReactNode }) | null
 
 const installDefaults: InstallOptions = { replace: true, test: false, downgrade: false, split: false }
 const layoutKey = 'adb.application.layout'
@@ -117,10 +115,11 @@ export function Applications() {
     if (list.length !== 1) return
     select([list[0].id])
   }, [focus, s.reading, user, list, grid])
-  const chosen = useMemo(() => {
-    const ids = new Set(selected)
-    return list.filter((item) => ids.has(item.id))
-  }, [selected, list])
+  function packagesFor(ids: string[]) {
+    const keys = new Set(ids)
+    return list.filter((item) => keys.has(item.id))
+  }
+  const chosen = useMemo(() => packagesFor(selected), [selected, list])
   const multiple = chosen.length > 1
   const app = chosen.length === 1 ? chosen[0] : undefined
   const unknown = list.filter((item) => item.frozen === null).length
@@ -128,30 +127,34 @@ export function Applications() {
     void window.desktop.copyText(ids.join('\n'))
   }
   const canZoom = grid && list.length > 0
-  function analyze(item?: Package) {
-    if (!item || !user || s.sessionId === undefined || s.reading || s.busy || !s.active) return
+  function analyze(item: Package) {
+    if (!user || s.sessionId === undefined || s.reading || s.busy || !s.active) return
     useApp.setState({ pendingApk: { serial: s.serial, sessionId: s.sessionId, user, pkg: item.id } })
     useApp.getState().go('apk')
   }
-  function actions(targets: Package[], context = false): AppAction[] {
+  function actions(ids: string[]): Action[] {
+    const targets = packagesFor(ids)
+    if (!targets.length || targets.length !== ids.length) return []
     const item = targets.length === 1 ? targets[0] : undefined
-    const disabled = s.busy || !targets.length || s.reading
+    const disabled = s.busy || s.reading
     const hasEnabled = targets.some((target) => target.enabled)
     const hasDisabled = targets.some((target) => !target.enabled && target.frozen === false)
     function act(action: PackageAction) {
       if (item) void s.operate(action, item)
-      else if (targets.length > 1)
+      else
         void s.batch(
           action,
           targets.map((target) => target.id)
         )
     }
-    const items: AppAction[] = [
+    const items: Action[] = []
+    if (item)
+      items.push({ title: '应用信息', icon: <Info size={15} />, disabled: s.busy, run: () => show(item.id) })
+    items.push(
       {
-        title: '应用信息',
-        icon: context ? <Info size={15} /> : undefined,
-        disabled: s.busy || !item,
-        run: () => show(item?.id)
+        title: item ? '复制包名' : '复制选中包名（' + ids.length + '）',
+        icon: <Copy size={15} />,
+        run: () => copyNames(ids)
       },
       null,
       item?.frozen
@@ -163,52 +166,29 @@ export function Applications() {
             run: () => act('launch')
           },
       { title: '停止', icon: <Square size={13} />, disabled, run: () => act('stop') }
-    ]
-    if (hasEnabled || !targets.length)
-      items.push({
-        title: '禁用',
-        icon: context ? <Ban size={15} /> : undefined,
-        disabled,
-        run: () => act('disable')
-      })
+    )
+    if (hasEnabled)
+      items.push({ title: '禁用', icon: <Ban size={15} />, disabled, run: () => act('disable') })
     if (hasDisabled)
+      items.push({ title: '启用', icon: <CheckCircle size={15} />, disabled, run: () => act('enable') })
+    items.push({ title: '清除数据', icon: <Eraser size={15} />, disabled, run: () => act('clear') }, null)
+    if (item)
       items.push({
-        title: '启用',
-        icon: context ? <CheckCircle size={15} /> : undefined,
-        disabled,
-        run: () => act('enable')
-      })
-    items.push(
-      {
-        title: '清除数据',
-        icon: context ? <Eraser size={15} /> : undefined,
-        disabled,
-        run: () => act('clear')
-      },
-      null,
-      {
         title: '分析应用',
         icon: <PackageSearch size={14} />,
         tip: '读取主包和全部分包，前往 APK 分析',
-        disabled: disabled || !item,
+        disabled,
         run: () => analyze(item)
-      },
-      {
-        title: '导出 APK',
-        icon: <Download size={14} />,
-        tip: '单包导出为 APK，拆分应用导出为 APKS',
-        disabled,
-        run: () => act('exportApk')
-      },
-      ...(context && item ? [null, ...tools(item)] : []),
-      null,
-      {
-        title: '卸载',
-        icon: context ? <Trash2 size={15} /> : undefined,
-        disabled,
-        run: () => act('uninstall')
-      }
-    )
+      })
+    items.push({
+      title: '导出 APK',
+      icon: <Download size={14} />,
+      tip: '单包导出为 APK，拆分应用导出为 APKS',
+      disabled,
+      run: () => act('exportApk')
+    })
+    if (item && !disabled) items.push(null, ...tools(item))
+    items.push(null, { title: '卸载', icon: <Trash2 size={15} />, disabled, run: () => act('uninstall') })
     return items
   }
   function tools(item: Package): Action[] {
@@ -267,19 +247,22 @@ export function Applications() {
       window.removeEventListener('keydown', key)
     }
   }, [grid, s.active, info, popup])
-  function menu(e: MouseEvent, ids: string[]) {
+  function menu(e: MouseEvent | React.KeyboardEvent<HTMLDivElement>, ids: string[]) {
     e.preventDefault()
-    if (!s.active || s.busy || s.reading) return
-    const items: Action[] = []
-    if (ids.length > 1) {
-      items.push({ title: '复制选中包名（' + ids.length + '）', run: () => copyNames(ids) })
+    if (!s.active || s.busy || !user || !ids.length) return
+    const items = actions(ids)
+    if (!items.length) return
+    if ('key' in e) {
+      const anchor = e.currentTarget.querySelector<HTMLElement>(
+        '[aria-selected="true"], tr.luna-data-grid-selected'
+      )
+      setPopup(at(anchor ?? e.currentTarget, items))
     } else {
-      const item = list.find((a) => a.id === ids[0])
-      if (item) items.push(...actions([item], true))
+      setPopup({ x: e.clientX, y: e.clientY, items })
     }
-    if (items.length) setPopup({ x: e.clientX, y: e.clientY, items })
   }
   const view = {
+    active: s.active,
     list,
     select,
     menu,
@@ -353,13 +336,6 @@ export function Applications() {
             <SlidersHorizontal size={14} />
           </button>
         </div>
-        <button
-          disabled={!app || s.busy || s.reading || !user}
-          aria-haspopup="menu"
-          onClick={(e) => app && setPopup(at(e.currentTarget, tools(app)))}
-        >
-          应用工具 <ChevronDown size={13} />
-        </button>
         <span className="spacer" />
         <button title="放大图标" disabled={!canZoom || size >= 256} onClick={() => zoom(1)}>
           <ZoomIn size={16} />
@@ -374,17 +350,6 @@ export function Applications() {
           <LayoutGrid size={16} />
         </button>
       </div>
-      <div className="adb-bar">
-        {actions(chosen).map(
-          (action) =>
-            action && (
-              <button key={action.title} disabled={action.disabled} onClick={action.run} title={action.tip}>
-                {action.icon}
-                {action.title}
-              </button>
-            )
-        )}
-      </div>
 
       {unknown > 0 && (
         <div className="adb-bar" role="alert">
@@ -397,6 +362,10 @@ export function Applications() {
           className={'device-list' + (drop ? ' drop' : '')}
           onContextMenu={(e) => e.preventDefault()}
           onKeyDown={(e) => {
+            if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+              menu(e, selected)
+              return
+            }
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && selected.length) {
               e.preventDefault()
               copyNames(selected)

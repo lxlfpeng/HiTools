@@ -51,8 +51,8 @@ try {
   await scope.getByLabel('系统应用').check()
   await scope.getByTitle('列表视图').click()
   await scope.getByPlaceholder('过滤名称或包名').fill('com.android.settings')
-  await scope.getByText('com.android.settings', { exact: true }).click()
-  await scope.getByRole('button', { name: '应用信息', exact: true }).click()
+  await scope.getByText('com.android.settings', { exact: true }).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '应用信息', exact: true }).click()
   await page
     .getByRole('dialog')
     .getByText(/签名 MD5/)

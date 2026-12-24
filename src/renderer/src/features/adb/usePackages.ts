@@ -1,14 +1,7 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
-import type {
-  AdbResults,
-  InstallOptions,
-  Package,
-  PackageAction,
-  PackageResult
-} from '../../../../shared/adb'
+import { useContext, useEffect, useRef, useState } from 'react'
+import type { AdbResults, InstallOptions, Package, PackageAction } from '../../../../shared/adb'
 import { bridge, reason, useDevice } from './common'
-
-export const PackageReports = createContext<(user: string, result: PackageResult) => void>(() => {})
+import { PackageReports } from './deviceContext'
 
 export function usePackages(all: boolean, detailId?: string) {
   const state = useDevice()

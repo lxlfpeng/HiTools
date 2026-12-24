@@ -14,6 +14,7 @@ import { FlatDialog } from '../../components/FlatDialog'
 import { useApp } from '../../store'
 import { useRead } from './common'
 import { iconUrl } from './iconUrl'
+import { useDragSelection } from './useDragSelection'
 import './applications.scss'
 
 export function packageStatus(app: Package) {
@@ -71,6 +72,7 @@ function columns(): IColumn[] {
 }
 
 type ViewProps = {
+  active: boolean
   list: Package[]
   selected: string[]
   select: (ids: string[]) => void
@@ -79,6 +81,7 @@ type ViewProps = {
 }
 
 export function PackageIcons({
+  active,
   list,
   selected,
   select,
@@ -98,6 +101,17 @@ export function PackageIcons({
       })),
     [list]
   )
+  const { startDrag, dragged, cancelDrag } = useDragSelection({
+    list: false,
+    locked: !active,
+    content: icons,
+    getItems: () => Array.from(tiles.current, ([value, container]) => ({ value, container })),
+    getSelection: () => selected,
+    select: (next) => {
+      anchor.current = next[0] || ''
+      select(next)
+    }
+  })
   // Luna's icon list only tracks one selected icon. Keep selection by package ID
   // so new batches, filtering and size changes don't rebuild icons on each click.
   useEffect(() => {
@@ -157,12 +171,16 @@ export function PackageIcons({
       aria-label="应用图标"
       aria-multiselectable="true"
       tabIndex={0}
+      onPointerDownCapture={startDrag}
+      onDragStartCapture={(e) => e.preventDefault()}
       onClickCapture={(e) => {
+        if (dragged.current) return
         root.current?.focus({ preventScroll: true })
         pick(tileFor(e.target)?.dataset.package || '', e)
       }}
       onKeyDown={(e) => {
         if (e.key === 'Escape') {
+          cancelDrag.current?.()
           anchor.current = ''
           select([])
         }
@@ -184,6 +202,7 @@ export function PackageIcons({
         menu(e.nativeEvent, ids)
       }}
       onDoubleClickCapture={(e) => {
+        if (dragged.current) return
         const tile = tileFor(e.target)
         if (tile?.dataset.package && !e.shiftKey && !e.ctrlKey && !e.metaKey)
           launch(tile.dataset.package, tile)
@@ -228,15 +247,38 @@ function toggleSelectedRow(event: MouseEvent) {
   row.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
 }
 
-export function PackageList({ list, selected, select, launch, menu }: ViewProps) {
+// Luna exposes neither sorted virtual rows nor a bulk selection setter in its
+// public types. Use its own selection path to keep Shift and right-click in sync.
+type SelectionGrid = {
+  container: HTMLElement
+  displayNodes: DataGridNode[]
+  selectionAnchor: DataGridNode | null
+  getSelected: () => DataGridNode[]
+  setSelectedNodes: (nodes: DataGridNode[]) => void
+}
+
+export function PackageList({ active, list, selected, select, launch, menu }: ViewProps) {
   const theme = useApp((s) => (s.prefs.theme === 'system' ? 'auto' : s.prefs.theme))
   const [cols] = useState(columns)
   const data = useMemo(() => list.map(row), [list])
-  const root = useRef<HTMLElement>(null)
+  const gridRef = useRef<SelectionGrid>(null)
+  function selectRows(nodes: DataGridNode[]) {
+    const grid = gridRef.current!
+    grid.selectionAnchor = nodes[0] ?? null
+    grid.setSelectedNodes(nodes)
+  }
+  const { startDrag, dragged, cancelDrag } = useDragSelection({
+    list: true,
+    locked: !active,
+    content: data,
+    getItems: () => gridRef.current!.displayNodes.map((node) => ({ container: node.container, value: node })),
+    getSelection: () => gridRef.current!.getSelected(),
+    select: selectRows
+  })
   // Luna throttles row rendering. Wait for the exact linked row to be mounted
   // before syncing its native selection through the normal click handler.
   useEffect(() => {
-    if (!root.current || data.length !== 1 || selected[0] !== data[0].packageName) return
+    if (!gridRef.current || data.length !== 1 || selected[0] !== data[0].packageName) return
     const label = data[0].label
     const sync = () => {
       if (!label.isConnected) return false
@@ -247,46 +289,64 @@ export function PackageList({ list, selected, select, launch, menu }: ViewProps)
     const observer = new MutationObserver(() => {
       if (sync()) observer.disconnect()
     })
-    observer.observe(root.current, { childList: true, subtree: true })
+    observer.observe(gridRef.current.container, { childList: true, subtree: true })
     return () => observer.disconnect()
   }, [data, selected])
   return (
-    <LunaDataGrid
-      theme={theme}
-      columns={cols}
-      data={data}
-      uniqueId="packageName"
-      selectable
-      multiSelections
-      headerContextMenu
-      onCreate={(grid) => {
-        root.current = grid.container
-        grid.fit()
-        const observer = new ResizeObserver(() => grid.fit())
-        observer.observe(grid.container.parentElement!)
-        grid.container.addEventListener('click', toggleSelectedRow, true)
-        grid.on('destroy', () => {
-          observer.disconnect()
-          grid.container.removeEventListener('click', toggleSelectedRow, true)
-        })
+    <div
+      className="package-list"
+      onPointerDownCapture={startDrag}
+      onDragStartCapture={(e) => e.preventDefault()}
+      onClickCapture={(e) => {
+        if (dragged.current && e.detail) e.stopPropagation()
       }}
-      onColumnChange={() =>
-        localStorage.setItem(
-          columnsKey,
-          JSON.stringify(cols.map(({ id, visible, weight }) => ({ id, visible, weight })))
-        )
-      }
-      onSelect={(node) => select(rowIds(node))}
-      onDeselect={() => select([])}
-      onDoubleClick={(e, node) => {
-        if (e.shiftKey || e.ctrlKey || e.metaKey) return
-        const row = Array.isArray(node)
-          ? node.find((item) => item.container.contains(e.target as Node))
-          : node
-        if (row) launch(String(row.data.packageName))
+      onDoubleClickCapture={(e) => {
+        if (dragged.current) e.stopPropagation()
       }}
-      onContextMenu={(e, node) => menu(e, rowIds(node))}
-    />
+      onKeyDownCapture={(e) => {
+        if (e.key === 'Escape') {
+          cancelDrag.current?.()
+          selectRows([])
+        }
+      }}
+    >
+      <LunaDataGrid
+        theme={theme}
+        columns={cols}
+        data={data}
+        uniqueId="packageName"
+        selectable
+        multiSelections
+        headerContextMenu
+        onCreate={(grid) => {
+          gridRef.current = grid as unknown as SelectionGrid
+          grid.fit()
+          const observer = new ResizeObserver(() => grid.fit())
+          observer.observe(grid.container.parentElement!)
+          grid.container.addEventListener('click', toggleSelectedRow, true)
+          grid.on('destroy', () => {
+            observer.disconnect()
+            grid.container.removeEventListener('click', toggleSelectedRow, true)
+          })
+        }}
+        onColumnChange={() =>
+          localStorage.setItem(
+            columnsKey,
+            JSON.stringify(cols.map(({ id, visible, weight }) => ({ id, visible, weight })))
+          )
+        }
+        onSelect={(node) => select(rowIds(node))}
+        onDeselect={() => select([])}
+        onDoubleClick={(e, node) => {
+          if (e.shiftKey || e.ctrlKey || e.metaKey) return
+          const row = Array.isArray(node)
+            ? node.find((item) => item.container.contains(e.target as Node))
+            : node
+          if (row) launch(String(row.data.packageName))
+        }}
+        onContextMenu={(e, node) => menu(e, rowIds(node))}
+      />
+    </div>
   )
 }
 

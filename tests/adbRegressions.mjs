@@ -315,6 +315,24 @@ async function dropFiles(names) {
       .dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }))
   })
 }
+const selectedApps = () =>
+  panel.locator('.device-apps .luna-icon-list-item[aria-selected=true], .device-apps tr.luna-data-grid-selected')
+async function openAppMenu() {
+  await until(() => panel.getByLabel('系统应用').isEnabled())
+  await selectedApps().first().click({ button: 'right' })
+  await page.getByRole('menu').waitFor()
+}
+async function runAppAction(name) {
+  await openAppMenu()
+  await moreItem(name).click()
+}
+async function checkAppAction(name, state) {
+  await openAppMenu()
+  const action = moreItem(name)
+  if (state === 'absent') assert.equal(await action.count(), 0, name)
+  else assert.equal(await action.isEnabled(), state === 'enabled', name)
+  await page.keyboard.press('Escape')
+}
 async function selectFirst() {
   await text('First').click()
   await panel
@@ -332,7 +350,7 @@ test('switching Android users during confirmation cancels uninstall', async () =
       })
   })
   try {
-    await button('卸载').click()
+    await runAppAction('卸载')
     await until(() => app.evaluate(() => !!globalThis.respond))
     await write('user', '10')
     await app.evaluate(() => globalThis.respond({ response: 0 }))
@@ -350,7 +368,7 @@ test('a stale app list cannot clear data after a user switch', async () => {
   await tab('应用')
   await selectFirst()
   await write('user', '10')
-  await button('清除数据').click()
+  await runAppAction('清除数据')
   await until(async () => !(await panel.getByRole('status').innerText()).includes('正在执行'))
   assert.equal(await read('mutations'), '')
   assert.match(await panel.getByRole('status').innerText(), /用户/)
@@ -358,21 +376,20 @@ test('a stale app list cannot clear data after a user switch', async () => {
 test('refreshing as a different user requires reselecting even the same package', async () => {
   await tab('应用')
   await selectFirst()
-  assert.equal(await button('卸载').isEnabled(), true)
+  await checkAppAction('卸载', 'enabled')
   await write('user', '10')
   await button('刷新').click()
   await panel
     .getByRole('status')
     .getByText(/用户 10/)
     .waitFor()
-  assert.equal(await button('卸载').isDisabled(), true)
-  assert.equal(await panel.locator('[aria-selected=true]').count(), 0)
+  assert.equal(await selectedApps().count(), 0)
 })
 test('a confirmed operation targets the numeric user owning the displayed list', async () => {
   await write('user', '10')
   await tab('应用')
   await selectFirst()
-  await button('禁用').click()
+  await runAppAction('禁用')
   await until(async () => !!(await read('mutations')))
   assert.equal((await read('mutations')).trim(), 'pm disable-user --user 10 dev.a')
   await panel.locator('[data-package="dev.a"][data-state="已禁用"]').waitFor()
@@ -608,11 +625,11 @@ test('a pending preview never shows A under the newly selected B', async () => {
 test('late package details from a closed dialog cannot replace the new selection', async () => {
   await tab('应用')
   await text('First').click()
-  await button('应用信息').click()
+  await runAppAction('应用信息')
   await hold(() => dialog().getByText('查看系统详情').click())
   await page.keyboard.press('Escape')
   await text('Second').click()
-  await button('应用信息').click()
+  await runAppAction('应用信息')
   await release()
   await dialog().getByText('dev.b', { exact: true }).waitFor()
   await dialog().getByText('查看系统详情').click()
@@ -2817,7 +2834,7 @@ test('single APK export suggests the app name before package and version', async
     }
   })
   try {
-    await button('导出 APK').click()
+    await runAppAction('导出 APK')
     await until(async () => !!(await app.evaluate(() => globalThis.suggestedApk)))
     assert.equal(await app.evaluate(() => globalThis.suggestedApk), 'First-dev.a-1.0.apk')
   } finally {
@@ -3060,7 +3077,7 @@ test('process links select the clicked subprocess, filter exact PIDs and monitor
   await moreItem('查看应用').click()
   await until(async () => (await panel.locator('tr.luna-data-grid-node').count()) === 1)
   await panel.locator('tr.luna-data-grid-selected').filter({ hasText: 'dev.a' }).waitFor()
-  assert.ok(await button('应用信息').isEnabled())
+  await checkAppAction('应用信息', 'enabled')
   await tab('进程')
   await text('First').click()
   await button('查看日志').click()
@@ -3514,7 +3531,7 @@ test('first visit to Files restores previously completed APK exports', async () 
   await saveToOutput()
   await tab('应用')
   await text('First').click()
-  await button('导出 APK').click()
+  await runAppAction('导出 APK')
   await panel.getByText(/已保存/).waitFor()
   await tab('文件')
   await text('A.txt').waitFor()
@@ -3898,10 +3915,10 @@ test('applications show 50 at a time and restrict operations until the Android u
     await tab('概览')
     await tab('应用')
     await text('Item 0').click()
-    await button('应用信息').click()
+    await runAppAction('应用信息')
     await dialog().getByText('dev.row0').waitFor()
     await page.keyboard.press('Escape')
-    assert.equal(await button('卸载').isDisabled(), true)
+    await checkAppAction('卸载', 'disabled')
   } finally {
     await release()
   }
@@ -3980,8 +3997,7 @@ test('app tools report an unresolved link even when am returns exit code zero', 
 test('app tools read back permission changes and reject unlisted or fixed permissions', async () => {
   await tab('应用')
   await text('First').click()
-  await button('应用工具').click()
-  await moreItem('应用权限管理').click()
+  await runAppAction('应用权限管理')
   await dialog().getByText('android.permission.CAMERA').waitFor()
   await dialog().getByRole('button', { name: '授权', exact: true }).click()
   await dialog().getByRole('button', { name: '撤销', exact: true }).click()
@@ -4050,34 +4066,101 @@ test('app tools install options apply to dropped APKS as a single install and cl
   for (const path of line.split(' ').slice(-2)) await assert.rejects(readFile(path), { code: 'ENOENT' })
 })
 
-test('application context menus match the toolbar for enabled, disabled and frozen apps', async () => {
+test('single app actions open by right click or keyboard without duplicate toolbar controls', async () => {
   await freezePair()
   await tab('应用')
   await text('Last').waitFor()
-  const toolbar = panel.locator('.adb-bar').filter({ hasText: '应用信息' })
   const actions = (buttons) => buttons.map((button) => [button.textContent.trim(), button.disabled])
   for (const view of ['图标视图', '列表视图']) {
     await panel.getByTitle(view).click()
+    assert.equal(await panel.locator('.adb-bar').count(), 1)
     for (const label of ['Last', 'Off', 'Ice']) {
       await text(label).click({ button: 'right' })
       await page.getByRole('menu').waitFor()
+      assert.equal(await panel.locator('.adb-bar').count(), 1)
       const context = await page.getByRole('menuitem').evaluateAll(actions)
       await page.keyboard.press('Escape')
-      await button('应用工具').click()
-      const tools = await page.getByRole('menuitem').evaluateAll(actions)
-      assert.deepEqual(tools, [
+      assert.equal(await button('应用工具').count(), 0)
+      await panel.locator('.package-icons, .package-list .luna-data-grid').press('Shift+F10')
+      await moreItem('应用信息').waitFor()
+      assert.deepEqual(await page.getByRole('menuitem').evaluateAll(actions), context, view + ' ' + label)
+      assert.deepEqual(context, [
+        ['应用信息', false],
+        ['复制包名', false],
+        [label === 'Ice' ? '解冻并启动' : '启动', label === 'Off'],
+        ['停止', false],
+        ...(label === 'Ice' ? [] : [[label === 'Off' ? '启用' : '禁用', false]]),
+        ['清除数据', false],
+        ['分析应用', false],
+        ['导出 APK', false],
         ['应用权限管理', false],
         ['打开应用设置', false],
         ['打开应用目录', false],
         ['查看应用日志', false],
         ['查看应用性能', false],
         ['Activity 管理', false],
-        ['Deep Link 调试', label !== 'Last']
+        ['Deep Link 调试', label !== 'Last'],
+        ['卸载', false]
       ])
-      const primary = await toolbar.locator('button').evaluateAll(actions)
-      assert.deepEqual(context, [...primary.slice(0, -1), ...tools, primary.at(-1)], view + ' ' + label)
       await page.keyboard.press('Escape')
     }
+  }
+})
+test('application menus copy just the targeted package or one package per line', async () => {
+  await tab('应用')
+  await text('First').waitFor()
+  await app.evaluate(({ clipboard, BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    globalThis.restoreAppCopy = [clipboard.writeText, win.isFocused]
+    win.isFocused = () => true
+    clipboard.writeText = (value) => {
+      globalThis.appCopy = value
+    }
+  })
+  try {
+    for (const view of ['图标视图', '列表视图']) {
+      await panel.getByTitle(view).click()
+      await text('First').click()
+      await text('Second').click({ button: 'right' })
+      await moreItem('复制包名').click()
+      await until(async () => (await app.evaluate(() => globalThis.appCopy)) === 'dev.b')
+      await text('First').click({ modifiers: ['ControlOrMeta'] })
+      await text('Second').click({ button: 'right' })
+      await moreItem('复制选中包名（2）').click()
+      await until(async () => (await app.evaluate(() => globalThis.appCopy)) === 'dev.b\ndev.a')
+    }
+  } finally {
+    await app.evaluate(({ clipboard, BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      ;[clipboard.writeText, win.isFocused] = globalThis.restoreAppCopy
+      delete globalThis.restoreAppCopy
+      delete globalThis.appCopy
+    })
+  }
+})
+test('right clicking inside a selection offers batch actions, outside it targets just that app', async () => {
+  await freezePair()
+  await tab('应用')
+  await text('Last').waitFor()
+  for (const view of ['图标视图', '列表视图']) {
+    await panel.getByTitle(view).click()
+    await text('Last').click()
+    await text('Off').click({ modifiers: ['ControlOrMeta'] })
+    await text('Last').click({ button: 'right' })
+    await moreItem('复制选中包名（2）').waitFor()
+    assert.equal(await panel.locator('.adb-bar').count(), 1)
+    const batch = await page.getByRole('menuitem').allTextContents()
+    assert.deepEqual(batch, ['复制选中包名（2）', '启动', '停止', '禁用', '启用', '清除数据', '导出 APK', '卸载'])
+    await page.keyboard.press('Escape')
+    assert.equal(await button('应用工具').count(), 0)
+    await panel.locator('.package-icons, .package-list .luna-data-grid').press('ContextMenu')
+    await moreItem('复制选中包名（2）').waitFor()
+    assert.deepEqual(await page.getByRole('menuitem').allTextContents(), batch)
+    await page.keyboard.press('Escape')
+    await text('Ice').click({ button: 'right' })
+    await moreItem('应用信息').click()
+    await dialog().getByText('dev.a', { exact: true }).waitFor()
+    await page.keyboard.press('Escape')
   }
 })
 test('applications zoom, launch on double click and remember grid size, system filter and table columns', async () => {
@@ -4128,7 +4211,7 @@ test('applications zoom, launch on double click and remember grid size, system f
   await page.locator('.luna-menu').getByText('数据大小', { exact: true }).click()
   await text('数据大小').waitFor()
   await text('dev.a').click()
-  await button('应用信息').click()
+  await runAppAction('应用信息')
   await dialog().getByText('dev.a').waitFor()
   await page.keyboard.press('Escape')
   await page.reload()
@@ -4205,7 +4288,7 @@ test('applications detect an Android user change on return and isolate owner sto
     .waitFor()
   await text('dev.b').waitFor()
   assert.equal(await text('10M').count(), 0)
-  assert.equal(await button('卸载').isDisabled(), true)
+  assert.equal(await selectedApps().count(), 0)
   const commands = await read('commands')
   assert.equal(commands.match(/dumpsys diskstats/g)?.length, 1)
   assert.match(commands, /query 10 user/)
@@ -4247,14 +4330,15 @@ test('application grid and sorted list select without opening details and suppor
   assert.equal(await icons.first().evaluate((el) => getComputedStyle(el, '::after').content), 'none')
   await text('App 1').click()
   assert.equal(await icons.count(), 0)
-  assert.equal(await button('应用信息').isDisabled(), true)
+  await page.keyboard.press('Shift+F10')
+  assert.equal(await page.getByRole('menu').count(), 0)
   await text('App 1').click()
-  assert.equal(await button('应用信息').isEnabled(), true)
+  assert.equal(await icons.count(), 1)
   await text('App 4').click(mods)
   assert.equal(await icons.count(), 2)
   await status.getByText(/已选中 2 个应用/).waitFor()
-  assert.equal(await button('卸载').isEnabled(), true)
-  assert.equal(await button('应用信息').isDisabled(), true)
+  await checkAppAction('卸载', 'enabled')
+  await checkAppAction('应用信息', 'absent')
   await text('App 4').click(mods)
   assert.equal(await icons.count(), 1)
   await text('App 3').click(range)
@@ -4290,7 +4374,8 @@ test('application grid and sorted list select without opening details and suppor
   assert.equal(await dialog().count(), 0)
   await text('App 9').click()
   assert.equal(await selected.count(), 0)
-  assert.equal(await button('应用信息').isDisabled(), true)
+  await page.keyboard.press('Shift+F10')
+  assert.equal(await page.getByRole('menu').count(), 0)
   await text('App 9').click()
   await text('App 7').click(range)
   assert.equal(await selected.count(), 3)
@@ -4309,9 +4394,84 @@ test('application grid and sorted list select without opening details and suppor
   assert.equal(await selected.count(), 3)
   await panel.getByPlaceholder('过滤名称或包名').fill('dev.item9')
   await until(async () => (await selected.count()) === 1)
-  await button('应用信息').click()
+  await runAppAction('应用信息')
   await dialog().getByText('dev.item9', { exact: true }).waitFor()
   assert.equal(await read('mutations'), '')
+})
+
+for (const list of [false, true]) {
+  test('application drag selection follows visible order and supports batch actions in ' + (list ? 'list' : 'icons'), async () => {
+    await freezePair()
+    await tab('应用')
+    await text('Last').waitFor()
+    if (list) {
+      await panel.getByTitle('列表视图').click()
+      await panel.locator('th[data-id=label]').click()
+      await until(async () => (await panel.locator('tr.luna-data-grid-node').nth(1).innerText()).includes('Last'))
+    }
+    const rows = panel.locator(list ? 'tr.luna-data-grid-node' : '.luna-icon-list-item')
+    const selected = panel.locator(list ? 'tr.luna-data-grid-selected' : '.luna-icon-list-item[aria-selected=true]')
+    const first = await rows.first().boundingBox()
+    const second = await rows.nth(1).boundingBox()
+    const third = await rows.nth(2).boundingBox()
+    const drag = async (from, to) => {
+      await page.mouse.move(from.x, from.y)
+      await page.mouse.down()
+      await page.mouse.move(to.x, to.y, { steps: 5 })
+      await panel.locator('.device-selection-box').waitFor()
+      await page.mouse.up()
+      assert.equal(await panel.locator('.device-selection-box').count(), 0)
+    }
+    await drag({ x: first.x + 5, y: first.y + 3 }, { x: second.x + 24, y: second.y + 12 })
+    assert.equal(await selected.count(), 2)
+    await rows.nth(1).click({ button: 'right' })
+    await moreItem('复制选中包名（2）').waitFor()
+    assert.equal(await moreItem('应用信息').count(), 0)
+    assert.equal(await moreItem('禁用').count(), list ? 1 : 0)
+    await page.keyboard.press('Escape')
+    await page.keyboard.down('Shift')
+    try {
+      await drag({ x: third.x + 40, y: third.y + 13 }, { x: third.x + 10, y: third.y + 3 })
+    } finally {
+      await page.keyboard.up('Shift')
+    }
+    assert.equal(await selected.count(), 3)
+    await page.keyboard.press('Escape')
+    assert.equal(await selected.count(), 0)
+    await drag({ x: second.x + 30, y: third.y + third.height + 30 }, { x: second.x + 5, y: second.y + 2 })
+    assert.equal(await selected.count(), list ? 2 : 1)
+    await rows.first().click()
+    assert.equal(await selected.count(), 1)
+    assert.equal(await read('mutations'), '')
+  })
+}
+
+test('application drag scrolls at the edge and Escape cancels even before mouseup', async () => {
+  const rows = Array.from(
+    { length: 150 },
+    (_, i) => 'APP ' + JSON.stringify({ id: 'dev.row' + i, label: 'Item ' + i, enabled: true })
+  )
+  await write('packages', rows.join('\n') + '\n')
+  await tab('应用')
+  await text('Last').waitFor()
+  for (const list of [false, true]) {
+    if (list) await panel.getByTitle('列表视图').click()
+    const area = panel.locator(list ? '.luna-data-grid-data-container' : '.luna-icon-list')
+    const bounds = await area.boundingBox()
+    const first = await text('Item 0').boundingBox()
+    await page.mouse.move(first.x + 5, first.y + 3)
+    await page.mouse.down()
+    try {
+      await page.mouse.move(bounds.x + bounds.width - 25, bounds.y + bounds.height - 4)
+      await until(async () => (await area.evaluate((el) => el.scrollTop)) > 160)
+      await panel.getByRole('status').getByText(/已选中 \d+ 个应用/).waitFor()
+      await page.keyboard.press('Escape')
+      assert.equal(await panel.locator('.device-selection-box').count(), 0)
+    } finally {
+      await page.mouse.up()
+    }
+    assert.equal(await selectedApps().count(), 0)
+  }
 })
 
 test('application list double click still launches exactly once', async () => {
@@ -4338,7 +4498,7 @@ test('opening Processes during a batch cannot invalidate the confirmed applicati
   await selectPair()
   await write('delay-action')
   try {
-    await button('停止').click()
+    await runAppAction('停止')
     await until(async () => (await readdir(dir)).includes('doing'))
     await tab('进程')
     await text('First').waitFor()
@@ -4353,10 +4513,10 @@ test('opening Processes during a batch cannot invalidate the confirmed applicati
     'am force-stop --user 0 dev.b'
   ])
 })
-test('batch toolbar runs launch, stop, disable, enable, clear and uninstall on the selected Android user', async () => {
+test('batch context menu runs launch, stop, disable, enable, clear and uninstall on the selected Android user', async () => {
   await write('user', '10')
   await selectPair()
-  assert.ok(await button('应用信息').isDisabled())
+  await checkAppAction('应用信息', 'absent')
   for (const [name, status] of [
     ['启动', '启动'],
     ['停止', '强制停止'],
@@ -4365,12 +4525,13 @@ test('batch toolbar runs launch, stop, disable, enable, clear and uninstall on t
     ['清除数据', '清除数据'],
     ['卸载', '卸载']
   ]) {
-    await button(name).click()
+    await text('First').click({ button: 'right' })
+    await moreItem(name).click()
     await panel
       .getByRole('status')
       .getByText(new RegExp(status + '成功 2 / 2'))
       .waitFor()
-    if (name === '禁用') assert.equal(await button('启动').isDisabled(), true)
+    if (name === '禁用') await checkAppAction('启动', 'disabled')
   }
   const commands = (await read('mutations')).trim().split('\n')
   assert.equal(commands.length, 12)
@@ -4392,13 +4553,14 @@ test('batch confirmation lists targets once, cancellation and unknown packages c
     }
   })
   try {
-    await button('卸载').click()
+    await text('Second').click({ button: 'right' })
+    await moreItem('卸载').click()
     await until(async () => await app.evaluate(() => globalThis.confirmations.length === 1))
     const [opts] = await app.evaluate(() => globalThis.confirmations)
     assert.match(opts.detail, /dev\.a/)
     assert.match(opts.detail, /dev\.b/)
     assert.equal(opts.defaultId, 1)
-    await until(async () => await button('卸载').isEnabled())
+    await until(() => button('刷新').isEnabled())
     await assert.rejects(
       page.evaluate(() =>
         window.desktop.adb.runPackages('review', '0', 'uninstall', ['dev.a', 'dev.unknown'])
@@ -4416,7 +4578,7 @@ test('batch confirmation lists targets once, cancellation and unknown packages c
 test('batch stops before the next app when the Android user changes', async () => {
   await write('switch-after-first')
   await selectPair()
-  await button('清除数据').click()
+  await runAppAction('清除数据')
   await dialog()
     .getByText(/已中止剩余 1 项操作/)
     .waitFor()
@@ -4424,20 +4586,19 @@ test('batch stops before the next app when the Android user changes', async () =
   await page.keyboard.press('Escape')
   await until(async () => (await read('commands')).includes('query 10 user'))
   await text('First').waitFor()
-  assert.ok(await button('清除数据').isDisabled())
-  assert.equal(await panel.locator('[aria-selected=true]').count(), 0)
+  assert.equal(await selectedApps().count(), 0)
 })
 test('batch reports a failed package and still processes the others, preserving mixed states', async () => {
   await write('fail-first')
   await selectPair()
-  await button('禁用').click()
+  await runAppAction('禁用')
   await dialog()
     .getByText(/dev.a.*protected/)
     .waitFor()
   await page.keyboard.press('Escape')
-  assert.ok(await button('启用').isEnabled())
-  assert.ok(await button('禁用').isEnabled())
-  await button('启用').click()
+  await checkAppAction('启用', 'enabled')
+  await checkAppAction('禁用', 'enabled')
+  await runAppAction('启用')
   await panel
     .getByRole('status')
     .getByText(/启用成功 1 \/ 1 个应用，跳过 1 个/)
@@ -4459,7 +4620,7 @@ test('batch APK export chooses one directory and keeps an existing file', async 
     }
   }, dir)
   try {
-    await button('导出 APK').click()
+    await runAppAction('导出 APK')
     await dialog()
       .getByText(/dev.a.*已保留原文件/)
       .waitFor()
@@ -4482,7 +4643,7 @@ test('a reused wireless address cannot receive the rest of a confirmed batch', a
   await selectPair()
   await write('delay-action')
   try {
-    await button('停止').click()
+    await runAppAction('停止')
     await until(async () => (await readdir(dir)).includes('doing'))
     await write('next-device')
     // Even before the next scan, ADB must target the original transport, never the new phone.
@@ -4495,7 +4656,7 @@ test('a reused wireless address cannot receive the rest of a confirmed batch', a
     await page.getByText(/设备连接已变化，已重置/).waitFor({ timeout: 8500 })
     await dialog().waitFor({ state: 'hidden', timeout: 8500 })
     await text('First').waitFor()
-    assert.equal(await button('停止').isDisabled(), true)
+    assert.equal(await selectedApps().count(), 0)
     assert.equal((await read('commands')).match(/query 0 user/g)?.length, 2)
     await page.getByRole('button', { name: '查看结果' }).click()
     assert.ok((await dialog().innerText()).includes(address))
@@ -4644,7 +4805,7 @@ for (const marker of ['reassign', 'swap-hardware']) {
   test('batch refuses a replaced device before the next scan: ' + marker, async () => {
     await selectPair()
     await write(marker)
-    await button('停止').click()
+    await runAppAction('停止')
     await dialog()
       .getByText(/已中止剩余 1 项操作/)
       .waitFor()
@@ -4652,7 +4813,7 @@ for (const marker of ['reassign', 'swap-hardware']) {
     if (marker === 'swap-hardware') {
       await page.getByText(/设备连接已变化，已重置/).waitFor({ timeout: 8500 })
       await text('First').waitFor()
-      assert.equal(await button('停止').isDisabled(), true)
+      assert.equal(await selectedApps().count(), 0)
     }
   })
 }
@@ -4703,7 +4864,7 @@ test('batch APK export rejects short files even when only stat supplies the size
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
   }, folder)
   try {
-    await button('导出 APK').click()
+    await runAppAction('导出 APK')
     await dialog()
       .getByText(/导出 APK成功 0 \/ 2/)
       .waitFor()
@@ -4724,7 +4885,7 @@ test('APK export refuses empty or short downloads without replacing a local file
   await selectFirst()
   for (const [i, data] of ['', 'short'].entries()) {
     await write('partial-apk', data)
-    await button('导出 APK').click()
+    await runAppAction('导出 APK')
     await until(
       async () => (await run('review', 'transfers')).filter((t) => t.status === '失败').length === i + 1
     )
@@ -4851,7 +5012,7 @@ test('a batch finishing after reconnect still reports the original session and i
   await selectPair()
   await write('delay-action')
   try {
-    await button('停止').click()
+    await runAppAction('停止')
     await until(async () => (await readdir(dir)).includes('doing'))
     await write('reconnect-root')
     await write('rooted')
@@ -4866,7 +5027,7 @@ test('a batch finishing after reconnect still reports the original session and i
     assert.equal((await read('mutations')).trim(), 'am force-stop --user 0 dev.a')
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: '查看结果' }).waitFor({ state: 'hidden' })
-    assert.ok(await button('停止').isDisabled())
+    assert.equal(await selectedApps().count(), 0)
   } finally {
     await rm(file('delay-action'), { force: true })
   }
@@ -5093,11 +5254,11 @@ test('ColorOS mixed enable excludes frozen apps and reads back the live result',
   await freezePair()
   await tab('应用')
   await text('Ice').click()
-  assert.equal(await button('启用').count(), 0)
-  assert.ok(await button('解冻并启动').isEnabled())
+  await checkAppAction('启用', 'absent')
+  await checkAppAction('解冻并启动', 'enabled')
   await assert.rejects(run('review', 'enable', 'dev.a', '0'), /速冻/)
   await text('Off').click({ modifiers: ['Shift'] })
-  await button('启用').click()
+  await runAppAction('启用')
   await panel
     .getByRole('status')
     .getByText(/启用成功 1 \/ 1 个应用，跳过 1 个/)
@@ -5112,14 +5273,14 @@ test('ColorOS rejects stale enable and never treats an unavailable snapshot as d
   await tab('应用')
   await text('Off').click()
   await write('freeze-list', '["dev.a","dev.b"]')
-  await button('启用').click()
+  await runAppAction('启用')
   await until(async () => (await tile('dev.b').getAttribute('data-state')) === '已速冻')
   await rm(file('freeze-list'))
   await write('frozen', 'Permission denied\n')
-  await button('应用信息').click()
+  await runAppAction('应用信息')
   await dialog().getByText('速冻状态未知', { exact: true }).waitFor()
   await page.keyboard.press('Escape')
-  assert.equal(await button('启用').count(), 0)
+  await checkAppAction('启用', 'absent')
   await assert.rejects(run('review', 'enable', 'dev.b', '0'), /速冻/)
   assert.equal(await read('mutations'), '')
   await write('freeze-list', '[]')
@@ -5137,10 +5298,10 @@ test('ColorOS thaw is confirmed, starts the selected app and verifies the result
     })
   })
   try {
-    await button('解冻并启动').click()
+    await runAppAction('解冻并启动')
     await until(async () => await app.evaluate(() => globalThis.thawConfirm === 1))
     assert.equal(await read('mutations'), '')
-    await button('解冻并启动').click()
+    await runAppAction('解冻并启动')
     await until(async () => (await tile('dev.a').getAttribute('data-state')) === '已启用')
     assert.match((await read('mutations')).trim(), /^am start .*dev\.a\/\.Main/)
     assert.doesNotMatch(await read('mutations'), /pm enable/)
@@ -5156,7 +5317,7 @@ test('ColorOS ignores a successful command when the device still reports disable
   await tab('应用')
   await text('Ice').click()
   await text('Off').click({ modifiers: ['Shift'] })
-  await button('启用').click()
+  await runAppAction('启用')
   await dialog()
     .getByText(/dev.b.*未生效/)
     .waitFor()
@@ -5195,7 +5356,7 @@ test('ColorOS frozen apps keep color and a snowflake while regular disabled icon
   assert.deepEqual(await style('dev.b'), { filter: 'grayscale(1)', badge: false })
   assert.deepEqual(await style('dev.last'), { filter: 'none', badge: false })
   await text('Ice').click()
-  await button('应用信息').click()
+  await runAppAction('应用信息')
   await dialog().getByText('已速冻', { exact: true }).waitFor()
   await page.keyboard.press('Escape')
   await panel.getByTitle('列表视图').click()
@@ -5218,15 +5379,15 @@ test('live package details refresh metadata and selected application actions tog
     signature: 'updated-signature'
   }
   await write('packages', 'APP ' + JSON.stringify(updated) + '\n')
-  await button('应用信息').click()
+  await runAppAction('应用信息')
   await dialog().getByText('8M', { exact: true }).waitFor()
   for (const value of ['Current', '2.0', '已禁用', '4M', 'updated-signature']) {
     assert.ok(await dialog().getByText(value, { exact: true }).isVisible())
   }
   await page.keyboard.press('Escape')
   await text('Current').waitFor()
-  assert.ok(await button('启动').isDisabled())
-  assert.ok(await button('启用').isEnabled())
+  await checkAppAction('启动', 'disabled')
+  await checkAppAction('启用', 'enabled')
   assert.equal(await text('First').count(), 0)
   assert.equal((await read('commands')).match(/^query 0 dev\.a$/gm)?.length, 1)
 })
@@ -5287,19 +5448,19 @@ for (const when of ['before opening', 'while open']) {
     await tab('应用')
     await text('First').click()
     if (when === 'while open') {
-      await button('应用信息').click()
+      await runAppAction('应用信息')
       await dialog().getByText('1.0', { exact: true }).waitFor()
       await until(async () => (await read('commands')).includes('query 0 dev.a'))
       await delay(250)
     }
     await write('packages', 'APP {"id":"dev.other","label":"ProfileTen","enabled":true,"system":false}\n')
     await write('user', '10')
-    if (when === 'before opening') await button('应用信息').click()
+    if (when === 'before opening') await runAppAction('应用信息')
     await text('ProfileTen').waitFor({ timeout: 8500 })
     assert.equal(await dialog().count(), 0)
     assert.equal(await text('First').count(), 0)
     assert.match(await panel.getByRole('status').innerText(), /用户 10/)
-    assert.ok(await button('启动').isDisabled())
+    assert.equal(await selectedApps().count(), 0)
     assert.equal(await read('mutations'), '')
   })
 }
@@ -5308,7 +5469,7 @@ test('a package service outage preserves the current user metadata and recovers 
   await tab('应用')
   await text('First').click()
   await write('service-error')
-  await button('应用信息').click()
+  await runAppAction('应用信息')
   await dialog()
     .getByText(/应用服务暂时不可用/)
     .waitFor()
@@ -5321,7 +5482,7 @@ test('a package service outage preserves the current user metadata and recovers 
     'packages',
     'APP {"id":"dev.a","label":"Recovered","version":"2.0","enabled":false,"system":false}\n'
   )
-  await button('应用信息').click()
+  await runAppAction('应用信息')
   await dialog().getByText('Recovered').waitFor()
   assert.equal(
     await dialog()
@@ -5331,7 +5492,7 @@ test('a package service outage preserves the current user metadata and recovers 
   )
   await page.keyboard.press('Escape')
   await text('Recovered').waitFor()
-  assert.ok(await button('启用').isEnabled())
+  await checkAppAction('启用', 'enabled')
 })
 
 for (const batch of [false, true]) {
@@ -5366,14 +5527,14 @@ for (const batch of [false, true]) {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
     }, folder)
     try {
-      await button('导出 APK').click()
+      await runAppAction('导出 APK')
       await until(async () => (await readdir(folder)).includes('Current-dev.a-2.0.apk'))
       assert.equal(await readFile(join(folder, 'Current-dev.a-2.0.apk'), 'utf8'), contents)
       if (batch) {
         await until(async () => (await readdir(folder)).includes('Other-dev.b-3.0.apk'))
         assert.equal(await readFile(join(folder, 'Other-dev.b-3.0.apk'), 'utf8'), contents)
       }
-      await until(async () => await button('导出 APK').isEnabled())
+      await until(() => button('刷新').isEnabled())
       await text('Current').waitFor()
       if (batch) await text('Other').waitFor()
     } finally {
@@ -5466,26 +5627,26 @@ test('export updates selected app actions before the next batch without a full s
     'APP {"id":"dev.a","label":"Changed","version":"2.0","enabled":false,"system":false,"apkSize":10}\nAPP {"id":"dev.b","label":"Second","enabled":true,"system":false}\n'
   )
   await saveToOutput()
-  await button('导出 APK').click()
+  await runAppAction('导出 APK')
   await text('Changed').waitFor()
-  await until(async () => await button('启用').isEnabled())
+  await checkAppAction('启用', 'enabled')
   assert.equal(await read('output'), 'downloaded')
-  assert.ok(await button('启动').isDisabled())
+  await checkAppAction('启动', 'disabled')
   await text('Second').click({ modifiers: ['ControlOrMeta'] })
-  await button('禁用').click()
+  await runAppAction('禁用')
   await panel.getByText(/禁用成功 1 \/ 1 个应用，跳过 1 个/).waitFor()
   assert.equal((await read('mutations')).trim(), 'pm disable-user --user 0 dev.b')
-  assert.equal(await button('禁用').count(), 0)
+  await checkAppAction('禁用', 'absent')
   assert.equal((await read('commands')).match(/^query 0 (user|all)$/gm)?.length, 1)
 })
 
 test('batch clear invalidates old usage even if the next detail read falls back', async () => {
   await selectPair()
-  await button('清除数据').click()
+  await runAppAction('清除数据')
   await panel.getByText(/清除数据成功 2/).waitFor()
   await text('Second').click()
   await write('service-error')
-  await button('应用信息').click()
+  await runAppAction('应用信息')
   await dialog()
     .getByText(/应用服务暂时不可用/)
     .waitFor()
@@ -5506,7 +5667,7 @@ async function switchToTen() {
 test('visible applications retry transient owner errors without manual refresh', async () => {
   await tab('应用')
   await text('First').click()
-  await until(async () => await button('启动').isEnabled())
+  await until(() => button('刷新').isEnabled())
   await write('user', '')
   await panel
     .getByRole('status')
@@ -5514,13 +5675,13 @@ test('visible applications retry transient owner errors without manual refresh',
     .waitFor({ timeout: 8000 })
   assert.equal(await text('First').count(), 0)
   await switchToTen()
-  assert.ok(await button('启动').isDisabled())
+  assert.equal(await selectedApps().count(), 0)
   assert.equal((await read('commands')).match(/^query 10 user$/gm)?.length, 1)
 })
 test('profile change resets old action feedback in the application footer', async () => {
   await tab('应用')
   await text('First').click()
-  await button('启动').click()
+  await runAppAction('启动')
   await panel.getByText(/已启动 dev.a/).waitFor()
   await switchToTen()
   assert.doesNotMatch(await panel.getByRole('status').innerText(), /dev\.a/)
@@ -5633,7 +5794,7 @@ test('fresh disk usage after batch clear and stale diskstats snapshot on manual 
   await write('stale-size')
   try {
     await selectPair()
-    await button('清除数据').click()
+    await runAppAction('清除数据')
     await panel.getByText(/清除数据成功 2/).waitFor()
     await panel.getByTitle('列表视图').click()
     const row = panel.locator('tr.luna-data-grid-node').filter({ hasText: 'dev.a' })
@@ -5649,7 +5810,7 @@ test('fresh disk usage after batch clear and stale diskstats snapshot on manual 
       'APP {"id":"dev.a","label":"First","enabled":true,"system":false,"appSize":1048576,"dataSize":0,"cacheSize":0}\n'
     )
     await text('dev.a').click()
-    await button('应用信息').click()
+    await runAppAction('应用信息')
     await until(async () => (await dialog().getByText('0', { exact: true }).count()) === 2)
     await page.keyboard.press('Escape')
     const live = await row.innerText()
@@ -5714,7 +5875,7 @@ test('ADB APK analysis from the menu includes a split-only marker and returns to
     .getByText(/dev\.a/)
     .waitFor()
   await installedFixture(false)
-  await button('分析应用').click()
+  await runAppAction('分析应用')
   await view.locator('.apk-footer').getByText('dev.a.apk', { exact: true }).waitFor()
   assert.equal(await view.getByText(/共 2 个 APK/).count(), 0)
   assert.equal(
@@ -5748,11 +5909,11 @@ test('ADB APK split export publishes one complete archive and keeps an existing 
 test('ADB APK cancellation stops extraction and multi-selection cannot start analysis', async () => {
   await installedFixture()
   await selectPair()
-  assert.ok(await button('分析应用').isDisabled())
+  await checkAppAction('分析应用', 'absent')
   await text('First').click()
   await write('wait-apk')
   try {
-    await button('分析应用').click()
+    await runAppAction('分析应用')
     await until(async () => (await readdir(dir)).includes('pulling-apk'))
     await page.getByRole('button', { name: '取消分析' }).click()
     await page.getByText('选择安装包', { exact: true }).waitFor()

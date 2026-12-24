@@ -209,12 +209,13 @@
       background: #29853d;
       color: white;
     }
-    .file-selection-box {
+    .device-selection-box {
+      --selection-color: var(--app-highlight, var(--luna-color-primary));
       position: absolute;
       z-index: 2;
       pointer-events: none;
-      border: 1px solid var(--luna-color-primary);
-      background: color-mix(in srgb, var(--luna-color-primary) 15%, transparent);
+      border: 1px solid var(--selection-color);
+      background: color-mix(in srgb, var(--selection-color) 15%, transparent);
     }
   }
   .device-list.drop .device-placeholder {
