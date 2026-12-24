@@ -363,7 +363,7 @@ main > * {
     content: '';
     position: absolute;
     inset: 0;
-    background: radial-gradient(#7294e341 1px, transparent 1.1px) 0 0 / 15px 15px;
+    background: radial-gradient(var(--hero-dot, #7294e341) 1px, transparent 1.1px) 0 0 / 15px 15px;
     mask-image: linear-gradient(90deg, transparent 43%, black 98%);
   }
   h1 {

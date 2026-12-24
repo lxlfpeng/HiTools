@@ -10,6 +10,7 @@ import 'luna-command-palette/css'
 import '@xterm/xterm/css/xterm.css'
 import { bridge, Target, useAdbTheme, reason } from './common'
 import { Menu, type Popup } from '../../components/widgets'
+import { palettes } from '../../palettes'
 import { useApp } from '../../store'
 
 const shortcuts = [
@@ -102,6 +103,7 @@ function Console({
 }) {
   const { active, serial } = useContext(Target)
   const theme = useAdbTheme()
+  const accent = useApp((s) => palettes[s.prefs.palette][theme])
   const [started, start] = useState(false)
   const [ended, end] = useState(false)
   const [revision, restart] = useState(0)
@@ -194,10 +196,10 @@ function Console({
       background: dark ? '#2b2d30' : '#f7f8fa',
       foreground,
       cursor: foreground,
-      selectionForeground: '#fff',
-      selectionBackground: '#4fb155'
+      selectionForeground: dark ? '#161a22' : '#fff',
+      selectionBackground: accent
     }
-  }, [theme, revision, started])
+  }, [theme, accent, revision, started])
   useEffect(() => {
     if (selected && active && !palette && !popup) term.current?.focus()
   }, [selected, active, started, revision, palette, popup])
@@ -239,7 +241,8 @@ function Console({
           重新连接
         </button>
       )}
-      {popup && createPortal(<Menu popup={popup} close={() => menu(undefined)} />, document.body)}
+      {popup &&
+        createPortal(<Menu popup={popup} close={() => menu(undefined)} />, document.querySelector('.shell')!)}
       {error && (
         <span role="alert" className="device-message error">
           {error}
@@ -258,7 +261,7 @@ function Console({
             handler: () => term.current?.paste(command)
           }))}
         />,
-        document.body
+        document.querySelector('.shell')!
       )}
     </div>
   )

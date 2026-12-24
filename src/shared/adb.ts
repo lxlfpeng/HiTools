@@ -320,7 +320,7 @@ export interface AdbBridge {
   readApk: (id: string, source?: InstalledApp) => Promise<ApkChunk>
   cancelApk: (id: string) => void
   onApkProgress: (receive: (id: string, stage: string) => void) => () => void
-  onManagerTheme: (receive: (theme: import('./settings').Theme) => void) => () => void
+  onAppearance: (receive: (appearance: import('./settings').Appearance) => void) => () => void
   onManager: (receive: (event: ManagerEvent) => void) => () => void
   onQrPair: (receive: (id: string, progress: QrPairProgress) => void) => () => void
   onDevices: (receive: (list: DeviceList) => void) => () => void

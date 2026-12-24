@@ -4,14 +4,19 @@ import { useApp } from './store'
 import App from './App'
 import './styles/base.scss'
 import './styles/flat.scss'
+import './styles/palettes.scss'
 
 const root = createRoot(document.getElementById('root')!)
-if (location.hash === '#cast') {
-  void import('./features/adb/screencast/Screencast').then(({ Screencast }) => root.render(<Screencast />))
-} else if (location.hash === '#devices') {
-  document.title = '设备连接'
-  window.desktop.adb.onManagerTheme((theme) => useApp.setState((s) => ({ prefs: { ...s.prefs, theme } })))
-  void import('./features/adb/DeviceManager').then(({ DeviceManager }) => root.render(<DeviceManager />))
+if (location.hash === '#cast' || location.hash === '#devices') {
+  window.desktop.adb.onAppearance((appearance) =>
+    useApp.setState((s) => ({ prefs: { ...s.prefs, ...appearance } }))
+  )
+  if (location.hash === '#cast') {
+    void import('./features/adb/screencast/Screencast').then(({ CastWindow }) => root.render(<CastWindow />))
+  } else {
+    document.title = '设备连接'
+    void import('./features/adb/DeviceManager').then(({ DeviceManager }) => root.render(<DeviceManager />))
+  }
 } else
   window.desktop
     .load()

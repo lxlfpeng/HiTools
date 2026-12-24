@@ -201,7 +201,6 @@
       cursor: pointer;
     }
     input {
-      accent-color: var(--underline);
       margin: 0;
     }
   }
@@ -244,6 +243,9 @@
       line-height: 1.75;
       font-size: 15px;
       color: var(--text);
+      a {
+        color: var(--accent-link);
+      }
       h2 {
         height: auto;
         display: block;
@@ -274,6 +276,9 @@
       .cm-line {
         padding: 0 18px;
       }
+      .cm-placeholder {
+        color: var(--hint);
+      }
       .cm-cursor {
         border-left-color: var(--code-text);
       }
@@ -297,7 +302,7 @@
       content: '实时预览';
       display: block;
       text-align: center;
-      color: var(--muted);
+      color: var(--hint);
       font-size: 13px;
     }
   }

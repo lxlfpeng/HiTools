@@ -1,52 +1,33 @@
+@use '../styles/actions';
+@use '../styles/select';
+
 .time-page {
-  --page: #f0f7f4;
-  --card: white;
-  --accent: #00754e;
-  --quiet: #546761;
-  --border: #d8e5df;
-  --input: white;
-  --input-line: #c8d8d2;
-  --zone: #edf9f3;
-  --highlight: linear-gradient(105deg, #e3f8ec, #f0fbf6);
-  --stroke: #b4dfcb;
-  --badge: #daf7e9;
-  [data-theme='dark'] & {
-    --page: #10241e;
-    --card: #191e1e;
-    --accent: #56e5ac;
-    --quiet: #a0b1ac;
-    --border: #34413e;
-    --input: #171e1d;
-    --input-line: #3b4744;
-    --zone: #122e24;
-    --highlight: linear-gradient(105deg, #0b3626, #132d26);
-    --stroke: #24543f;
-    --badge: #103b2b;
-  }
-  background: var(--page);
+  --time-line: color-mix(in srgb, var(--line) 60%, var(--surface));
+  --time-stroke: color-mix(in srgb, var(--primary) 25%, var(--tone));
+  background: var(--bg);
   min-height: 100%;
   padding: 15px 26px 15px 16px;
   font:
     13px/1.3 -apple-system,
     sans-serif;
   section {
-    background: var(--card);
-    border: 1px solid var(--border);
+    background: var(--surface);
+    border: 1px solid var(--time-line);
     border-radius: 15px;
     padding: 0 14px 12px;
     margin: 0 0 14px;
   }
   .time-banner,
   .time-result {
-    background: var(--highlight);
-    border: 1px solid var(--stroke);
+    border: 1px solid var(--time-stroke);
     border-radius: 10px;
   }
   .time-banner {
+    background: linear-gradient(105deg, var(--hero-a), var(--hero-b));
     height: 82px;
     display: flex;
     align-items: center;
-    color: var(--quiet);
+    color: var(--hint);
     padding: 0 18px;
     gap: 16px;
   }
@@ -61,9 +42,9 @@
     gap: 10px;
     height: 43px;
     position: relative;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--time-line);
     font-size: 14px;
-    color: var(--accent);
+    color: var(--accent-link);
     padding: 0 7px;
     &::after {
       content: '';
@@ -72,7 +53,7 @@
       left: 2px;
       height: 2px;
       width: 94px;
-      background: var(--accent);
+      background: var(--primary);
     }
     svg {
       width: 18px;
@@ -80,6 +61,7 @@
   }
   .clock-art {
     position: relative;
+    --clock-shadow: color-mix(in srgb, var(--primary) 14%, transparent);
     width: 100px;
     display: grid;
     place-items: center;
@@ -90,7 +72,7 @@
       bottom: -7px;
       width: 86px;
       border-radius: 8px;
-      background: #27c78324;
+      background: var(--clock-shadow);
     }
     i {
       position: relative;
@@ -98,9 +80,9 @@
       width: 64px;
       height: 64px;
       border-radius: 50%;
-      background: linear-gradient(130deg, #47e7aa, #099761);
-      border: 5px solid #0a6d47;
-      box-shadow: 0 0 0 5px #27c78324;
+      background: linear-gradient(130deg, var(--surface), var(--tint));
+      border: 5px solid var(--primary);
+      box-shadow: 0 0 0 5px var(--clock-shadow);
     }
     i::before,
     i::after {
@@ -110,7 +92,7 @@
       height: 4px;
       left: 25px;
       top: 25px;
-      background: #103e30;
+      background: var(--pressed-fg);
       border-radius: 2px;
       transform-origin: 2px 2px;
     }
@@ -132,7 +114,7 @@
   }
   .live {
     padding: 9px 14px;
-    color: var(--quiet);
+    color: var(--hint);
     font-size: 12px;
   }
   .two > div:not(.time-field),
@@ -141,16 +123,16 @@
     align-items: center;
     gap: 8px;
     svg {
-      color: var(--accent);
+      color: var(--accent-link);
       width: 32px;
       height: 32px;
       padding: 7px;
-      background: var(--badge);
+      background: var(--tint);
       border-radius: 50%;
     }
   }
   .two b {
-    color: var(--accent);
+    color: var(--accent-link);
     font-size: 17px;
     display: block;
     margin: 7px 0;
@@ -163,36 +145,29 @@
     padding-top: 7px;
     margin-top: 7px;
     gap: 10px;
-    strong {
-      color: var(--accent);
-    }
     span {
       margin-left: auto;
     }
     button {
-      background: var(--btn);
+      background: var(--tone);
       border-radius: 8px;
     }
   }
   button {
-    color: var(--accent);
+    color: var(--accent-link);
     font-size: 12px;
     font-weight: 600;
     padding: 3px 8px;
-    &:hover {
-      background: var(--hover);
-      border-radius: 6px;
+    border-radius: 6px;
+    &:enabled:hover {
+      background: var(--tint);
     }
   }
   .convert {
-    background: #09834f;
-    color: white;
     height: 32px;
     border-radius: 8px;
     font-size: 13px;
-    &:hover {
-      background: #079861;
-    }
+    @include actions.primary;
   }
   .columns {
     grid-template-columns: repeat(3, 1fr);
@@ -204,7 +179,7 @@
       gap: 9px;
     }
     > div + div {
-      border-left: 1px solid var(--border);
+      border-left: 1px solid var(--time-line);
     }
     b svg {
       width: 25px;
@@ -225,7 +200,7 @@
     height: 21px;
     margin-bottom: 5px;
     font-size: 12px;
-    color: var(--quiet);
+    color: var(--hint);
   }
   input,
   select,
@@ -237,16 +212,20 @@
     padding: 0 8px;
     width: 100%;
     min-width: 0;
-    background: var(--input);
+    background: var(--box);
     height: 32px;
-    border: 1px solid var(--input-line);
+    border: 1px solid var(--box-line);
     &:focus {
       outline: none;
-      border-color: #16ae76;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 18%, transparent);
     }
   }
+  select {
+    @include select.arrow(8px);
+  }
   select.zone {
-    background: var(--zone);
+    background-color: var(--tone);
   }
   .date-input {
     position: relative;
@@ -262,7 +241,7 @@
     .calendar {
       position: fixed;
       border: 1px solid var(--line);
-      background: var(--bg);
+      background: var(--surface);
       box-shadow: 0 4px 14px #0003;
       padding: 6px 8px;
       border-radius: 5px;
@@ -294,20 +273,20 @@
           color: var(--text);
         }
         button[aria-pressed='true'] {
-          color: var(--accent);
-          background: var(--btn);
+          color: var(--pressed-fg);
+          background: var(--pressed);
           border-radius: 5px;
-          border: 1px solid var(--btn-line);
+          border: 1px solid var(--primary);
         }
       }
     }
   }
   .time-result {
+    background: var(--tone);
     padding: 5px 10px;
     min-height: 70px;
-    color: var(--accent);
+    color: var(--pressed-fg);
     > div:first-child {
-      color: inherit;
       font-weight: 600;
     }
     output {
@@ -316,6 +295,9 @@
       user-select: text;
       overflow-wrap: anywhere;
     }
+  }
+  .success {
+    color: var(--success);
   }
   .invalid {
     color: var(--error);
@@ -349,7 +331,7 @@
     th {
       position: sticky;
       top: 0;
-      background: var(--zone);
+      background: var(--tone);
       &:first-child {
         width: 33%;
       }
@@ -364,7 +346,7 @@
       text-overflow: ellipsis;
       height: 33px;
       padding: 4px;
-      border-bottom: 1px solid var(--border);
+      border-bottom: 1px solid var(--time-line);
     }
   }
   .gap .batch-head {

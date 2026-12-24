@@ -1,3 +1,4 @@
+import type { Appearance } from '../../shared/settings'
 import { perfSessions } from './perfSessions'
 import { app, clipboard, ClipboardItem, dialog, ipcMain, type BrowserWindow } from 'electron'
 import { join, posix } from 'node:path'
@@ -70,7 +71,7 @@ function assertPackage(name: string) {
   if (!packageId.test(name)) throw Error('无效的包名')
 }
 
-export function installAdb(getWindow: () => BrowserWindow | null) {
+export function installAdb(getWindow: () => BrowserWindow | null, initial: Appearance) {
   const profile = app.getPath('userData')
   const perf = perfSessions(join(profile, 'performance'))
   const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'build')
@@ -108,6 +109,21 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     await detecting
   }
   let manager: BrowserWindow | null = null
+  let { theme, palette } = initial
+  const appearanceListeners = new Set<() => void>()
+  function followAppearance(win: BrowserWindow) {
+    const sync = () => win.webContents.send('adb:appearance', { theme, palette })
+    appearanceListeners.add(sync)
+    win.webContents.on('did-finish-load', sync)
+    win.once('closed', () => appearanceListeners.delete(sync))
+  }
+  function setAppearance(next: Appearance) {
+    if (theme === next.theme && palette === next.palette) return
+    theme = next.theme
+    palette = next.palette
+    appearanceListeners.forEach((sync) => sync())
+  }
+
   let pairing: { owner: BrowserWindow; id: string; controller: AbortController } | undefined
   function cancelPairing(owner?: BrowserWindow) {
     if (pairing && (!owner || owner === pairing.owner)) {
@@ -150,7 +166,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     const inventory = inventories.get(serial)
     return inventory?.user === user ? inventory.packages : undefined
   }
-  const casts = castWindows(dex, () =>
+  const casts = castWindows(dex, followAppearance, () =>
     getWindow()?.webContents.send('adb:recording', { state: 'library', clips: captureHistory() })
   )
   const streams = new Map<string, Stream & { serial: string }>()
@@ -444,6 +460,7 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
     if (action === 'openManager') {
       if (!manager) {
         manager = createDeviceManager(win)
+        followAppearance(manager)
         manager.once('closed', () => {
           manager = null
           if (!win.isDestroyed()) win.webContents.send('adb:manager', { kind: 'closed' })
@@ -1210,5 +1227,8 @@ export function installAdb(getWindow: () => BrowserWindow | null) {
   ipcMain.on('adb:stop', (e, id: string) => {
     if (valid(e)) stop(id)
   })
-  return () => recordingInProgress() || savingCapture() || casts.active() || transferring()
+  return {
+    deviceBusy: () => recordingInProgress() || savingCapture() || casts.active() || transferring(),
+    setAppearance
+  }
 }

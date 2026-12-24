@@ -134,6 +134,19 @@ try {
     await page.getByTitle('切换到浅色').click()
   await shot('json')
   await checkJsonAppearance(page)
+  await page.getByTitle('设置', { exact: true }).click()
+  const colors = page.getByRole('radiogroup', { name: '主题配色' })
+  assert.equal(await colors.getByRole('radio').count(), 5)
+  assert.ok(await colors.getByRole('radio', { name: '经典蓝' }).isChecked())
+  await colors.getByRole('radio', { name: '翡翠绿' }).check()
+  const primary = (locator) =>
+    locator.evaluate((el) => getComputedStyle(el).getPropertyValue('--primary').trim())
+  assert.equal(await primary(nav), '#07845e')
+  assert.equal(await primary(editor), '#3066ea')
+  await checkJsonAppearance(page)
+  await colors.getByRole('radio', { name: '经典蓝' }).check()
+  await page.keyboard.press('Escape')
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
   const bounds = await page
     .locator(
       '.json-document:visible .json-code, .json-document:visible .node-tree, .json-document:visible .node-table'
@@ -330,6 +343,10 @@ try {
   await home.locator('img').click()
   await page.getByRole('heading', { name: '开发者工具箱' }).waitFor()
   await button('列表视图').click()
+  await page.getByTitle('设置', { exact: true }).click()
+  await colors.getByRole('radio', { name: '星云紫' }).check()
+  assert.equal(await primary(nav), '#b69aff')
+  await page.keyboard.press('Escape')
   await page.waitForTimeout(200)
   await app.close()
   const saved = await readFile(join(profile, 'preferences.json'), 'utf8')
@@ -337,6 +354,7 @@ try {
   const again = await start()
   assert.deepEqual(await windowSize(), [900, 620], '重新启动后应恢复上次调整的主窗口大小')
   assert.equal(await again.locator('.shell').getAttribute('data-theme'), 'dark')
+  assert.equal(await primary(again.getByRole('navigation')), '#b69aff')
   assert.ok(!('favorites' in JSON.parse(saved)))
   assert.equal(await again.locator('.cards.list').count(), 1)
   await toggleSidebar(again, true)
@@ -344,6 +362,9 @@ try {
     await again.getByRole('button', { name: '开发工具', exact: true }).getAttribute('aria-expanded'),
     'false'
   )
+  await again.locator('.card').filter({ hasText: '内容对比' }).click()
+  const ignoreCase = again.getByRole('checkbox', { name: '忽略大小写' })
+  assert.equal(await ignoreCase.evaluate((el) => getComputedStyle(el).accentColor), 'rgb(182, 154, 255)')
   await again.getByRole('navigation').getByRole('button', { name: 'APK 分析', exact: true }).click()
   const apk = again.locator('.apk-page')
   await apk.getByRole('button', { name: '选择安装包' }).waitFor()

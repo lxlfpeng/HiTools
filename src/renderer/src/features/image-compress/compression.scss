@@ -1,3 +1,6 @@
+@use '../../styles/actions';
+@use '../../styles/select';
+
 .compress-page {
   padding: 14px 18px;
   gap: 12px;
@@ -36,12 +39,7 @@
         border-color: var(--underline);
       }
       &.primary {
-        background: #3566d6;
-        color: white;
-        border-color: transparent;
-        &:enabled:hover {
-          background: #4275e3;
-        }
+        @include actions.primary;
       }
       &[aria-pressed='true'] {
         color: var(--pressed-fg);
@@ -86,9 +84,8 @@
       font-size: 18px;
       color: var(--text);
     }
+    @include actions.primary-label(strong);
     strong {
-      background: #3566d6;
-      color: white;
       padding: 9px 25px;
       border-radius: 7px;
       margin-top: 8px;
@@ -116,6 +113,7 @@
       border-radius: 6px;
       color: var(--text);
       background: var(--btn);
+      @include select.arrow(6px, 4px);
     }
     label {
       font-weight: 400;
@@ -124,7 +122,6 @@
     }
     input {
       width: clamp(60px, 10cqw, 130px);
-      accent-color: var(--underline);
     }
     output {
       width: 3ch;

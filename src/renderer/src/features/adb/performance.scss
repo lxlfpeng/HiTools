@@ -1,3 +1,5 @@
+@use '../../styles/select';
+
 .adb .device-performance {
   font-variant-numeric: tabular-nums;
   --luna-color-bg-container: var(--files-bg);
@@ -118,6 +120,9 @@
       font: inherit;
       color: inherit;
     }
+    select {
+      @include select.arrow(6px);
+    }
     button svg {
       width: 14px;
       height: 14px;
@@ -146,7 +151,10 @@
         background: #bc4141;
       }
       &:hover:enabled {
-        background: #255fba;
+        background: color-mix(in srgb, var(--native-selection) 85%, black);
+      }
+      &.live:hover:enabled {
+        background: color-mix(in srgb, #bc4141 85%, black);
       }
     }
   }
@@ -349,8 +357,11 @@
     gap: 5px;
     color: inherit;
     &:enabled:hover {
-      background: var(--btn-hover);
+      background-color: var(--btn-hover);
     }
+  }
+  select {
+    @include select.arrow(9px);
   }
   .perf-list {
     max-height: 65vh;

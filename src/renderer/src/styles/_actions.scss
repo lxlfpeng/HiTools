@@ -1,0 +1,34 @@
+$hover: color-mix(in srgb, var(--primary) 45%, var(--accent-link));
+
+@mixin fill {
+  background: var(--primary);
+  color: light-dark(white, var(--tint));
+}
+
+// Drop targets use a nested label so the whole area remains clickable.
+@mixin primary-label($tag) {
+  #{$tag} {
+    @include fill;
+  }
+  &:enabled:hover #{$tag} {
+    background: $hover;
+  }
+}
+
+@mixin primary {
+  @include fill;
+  border-color: transparent;
+  &:enabled:hover {
+    background: $hover;
+  }
+  &:focus-visible {
+    outline-color: currentColor;
+    outline-offset: -4px;
+  }
+  &:disabled {
+    background: var(--tone);
+    border-color: var(--box-line);
+    color: var(--hint);
+    opacity: 1;
+  }
+}

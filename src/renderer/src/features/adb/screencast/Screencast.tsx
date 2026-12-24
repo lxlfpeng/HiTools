@@ -34,6 +34,9 @@ import {
   type CastSettings,
   type CastTools
 } from '../../../../../shared/screencast'
+import { paletteProps } from '../../../palettes'
+import { useApp } from '../../../store'
+import { useAdbTheme } from '../common'
 import type { Sound } from './audio'
 import { Tools, Overlay, initialLayers, modes } from './Tools'
 import { TextInput } from './TextInput'
@@ -53,6 +56,16 @@ const actions = [
 function describeOffset(ms: number) {
   if (!ms) return '0 ms'
   return (ms < 0 ? '提前 ' : '延后 ') + Math.abs(ms) + ' ms'
+}
+
+export function CastWindow() {
+  const theme = useAdbTheme()
+  const palette = useApp((state) => state.prefs.palette)
+  return (
+    <div className="shell cast-shell" {...paletteProps(palette, theme)}>
+      <Screencast />
+    </div>
+  )
 }
 
 export function Embedded({ serial, sessionId }: { serial: string; sessionId: number }) {

@@ -300,7 +300,7 @@ const Batch = memo(function Batch() {
                   <tr key={start + i}>
                     <td title={row.raw}>{row.raw}</td>
                     <td title={row.value}>{row.value}</td>
-                    <td className={row.error ? 'invalid' : ''}>{row.error ? '失败' : '成功'}</td>
+                    <td className={row.error ? 'invalid' : 'success'}>{row.error ? '失败' : '成功'}</td>
                   </tr>
                 ))}
                 {end < rows.length && <tr aria-hidden style={{ height: (rows.length - end) * 33 }} />}
@@ -445,7 +445,9 @@ export default function Timestamp() {
           </div>
         </div>
         <div className="live-status">
-          <strong>●　{paused ? '已暂停刷新' : '实时更新中，每秒自动刷新'}</strong>
+          <strong className={paused ? '' : 'success'}>
+            ●　{paused ? '已暂停刷新' : '实时更新中，每秒自动刷新'}
+          </strong>
           <button onClick={() => pause(!paused)}>{paused ? '继续' : '暂停'}</button>
           <span>
             本地时区　{local} (UTC{zoned(now, local).offset})

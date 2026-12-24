@@ -34,18 +34,10 @@
   }
 }
 .adb .device-apps .device-list {
-  --app-highlight: #2464c5;
-  --app-selected-bg: #d8e8ff;
-  --app-selected-text: #133f86;
-  [data-theme='dark'] & {
-    --app-highlight: #75acff;
-    --app-selected-bg: #274978;
-    --app-selected-text: #fff;
-  }
   .package-icons {
     outline: none;
     &:focus-visible:not(:has([aria-selected='true'])) .luna-icon-list-item:first-child {
-      outline: 1px dashed var(--app-highlight);
+      outline: 1px dashed var(--primary);
       outline-offset: 3px;
     }
   }
@@ -69,24 +61,24 @@
       position: absolute;
       inset: -3px -7px -5px;
       border-radius: 8px;
-      border: 2px solid var(--app-highlight);
-      background: var(--app-selected-bg);
+      border: 2px solid var(--primary);
+      background: var(--pressed);
       z-index: -1;
     }
     .luna-icon-list-icon {
       background: transparent;
     }
     .luna-icon-list-name {
-      color: var(--app-selected-text);
+      color: var(--pressed-fg);
       font-weight: 600;
     }
   }
   .luna-data-grid,
   .luna-data-grid:focus {
     tr.luna-data-grid-selected {
-      background: var(--app-selected-bg);
-      color: var(--app-selected-text);
-      box-shadow: inset 3px 0 var(--app-highlight);
+      background: var(--pressed);
+      color: var(--pressed-fg);
+      box-shadow: inset 3px 0 var(--primary);
       td {
         font-weight: 600;
       }

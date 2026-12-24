@@ -1,3 +1,5 @@
+@use '../../styles/actions';
+
 .exif-page {
   padding: 12px 18px 18px;
   gap: 10px;
@@ -99,11 +101,10 @@
     &:hover {
       border-color: var(--underline);
     }
+    @include actions.primary-label(span);
     span {
       padding: 6px 20px;
       border-radius: 6px;
-      background: #3566d6;
-      color: white;
     }
     canvas {
       flex: 1;

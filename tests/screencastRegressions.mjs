@@ -107,6 +107,26 @@ async function setup(t, marker, seed) {
   return { profile, file, bytes, app, page, open, cast, enable, record, quit }
 }
 
+test('投屏窗口同步配色和明暗模式，切换时保留视频与已打开的设置', async (t) => {
+  const { page, cast, bytes } = await setup(t)
+  const starts = await bytes('starts')
+  await cast.getByTitle('投屏设置').click()
+  await page.getByTitle('设置', { exact: true }).click()
+  const settings = page.getByRole('dialog', { name: '设置', exact: true })
+  const apply = cast.getByRole('button', { name: '应用并重连' })
+  for (const [mode, palette, color] of [
+    ['浅色', '翡翠绿', 'rgb(7, 132, 94)'],
+    ['深色', '翡翠绿', 'rgb(84, 214, 167)'],
+    ['深色', '活力橙', 'rgb(255, 171, 112)']
+  ]) {
+    await settings.getByText(mode, { exact: true }).click()
+    await settings.getByRole('radio', { name: palette }).check()
+    await until(async () => (await apply.evaluate((el) => getComputedStyle(el).backgroundColor)) === color)
+    assert.equal(await cast.locator('video').evaluate((el) => el.videoWidth > 0), true)
+  }
+  assert.deepEqual(await bytes('starts'), starts)
+})
+
 test('切换焦点不会把 A 的剪贴板发给 B，仍可主动粘贴和同步新文本', async (t) => {
   const { app, bytes, open, cast, enable } = await setup(t)
   await enable(cast, '双向同步文本剪贴板')

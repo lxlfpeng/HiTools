@@ -22,7 +22,11 @@ function focusWindow(win: BrowserWindow) {
   win.focus()
 }
 
-export function castWindows(dex: string, notifyLibrary: () => void) {
+export function castWindows(
+  dex: string,
+  followAppearance: (win: BrowserWindow) => void,
+  notifyLibrary: () => void
+) {
   const staging = join(app.getPath('userData'), 'cast-apk-staging')
   cleanStagedApks(staging)
   app.on('will-quit', () => cleanStagedApks(staging))
@@ -386,6 +390,7 @@ export function castWindows(dex: string, notifyLibrary: () => void) {
     wc.on('render-process-gone', close)
     wc.on('did-start-navigation', onNavigate)
     if (embedded) return scope
+    followAppearance(win)
     win.on('enter-full-screen', () => wc.send('cast:full', true))
     // Let the native window finish restoring its bounds before applying a pending rotation.
     win.on('unmaximize', () => setImmediate(applyOrientation))

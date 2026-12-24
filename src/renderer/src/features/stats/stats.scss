@@ -1,3 +1,6 @@
+@use '../../styles/actions';
+@use '../../styles/select';
+
 .app-stats {
   display: flex;
   flex-direction: column;
@@ -103,7 +106,7 @@
   }
   select {
     max-width: 220px;
-    text-overflow: ellipsis;
+    @include select.arrow(10px);
   }
   .stat-btn:hover:not(:disabled) {
     background: var(--hover);
@@ -116,13 +119,8 @@
     text-decoration: underline;
   }
   .stat-btn.primary {
-    background: #3066d8;
-    border-color: transparent;
-    color: white;
     font-weight: 500;
-  }
-  .stat-btn.primary:hover:not(:disabled) {
-    background: #2155c5;
+    @include actions.primary;
   }
   .stat-empty {
     margin: auto;
@@ -470,6 +468,7 @@
       width: 158px;
       font-size: 12px;
       padding: 0 5px;
+      @include select.arrow(5px);
     }
   }
   .stat-name {

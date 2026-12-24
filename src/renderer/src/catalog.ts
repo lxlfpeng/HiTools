@@ -81,7 +81,7 @@ export const tools: Tool[] = [
     title: '时间戳转换',
     group: 'dev',
     icon: Clock3,
-    accent: 'orange',
+    accent: 'blue',
     summary: '时间戳、时区与日期差值',
     keywords: 'time date unix shijianchuo',
     view: lazy(() => import('./features/Timestamp'))
@@ -194,7 +194,7 @@ export const tools: Tool[] = [
     title: 'ID 生成器',
     group: 'generate',
     icon: Fingerprint,
-    accent: 'purple',
+    accent: 'blue',
     summary: '单个或批量生成 UUID、NanoID 等 7 种 ID',
     keywords:
       'uuid生成器 guid random v4 v1 cuid2 ulid snowflake 雪花算法 mongodb objectid 唯一标识符 shengcheng',

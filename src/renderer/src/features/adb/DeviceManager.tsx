@@ -4,6 +4,8 @@ import Split, { LunaSplitPaneItem as Pane } from 'luna-split-pane/react'
 import ImageViewer from 'luna-image-viewer/react'
 import { Power, RefreshCw, Trash2, Unplug, Wifi, QrCode } from 'lucide-react'
 import type { Device, DeviceInfo } from '../../../../shared/adb'
+import { paletteProps } from '../../palettes'
+import { useApp } from '../../store'
 import { WirelessPairDialog } from './WirelessPairDialog'
 import { bridge, Filter, matches, reason, useAdbTheme } from './common'
 import 'luna-data-grid/css'
@@ -171,6 +173,7 @@ function Preview({ device, revision }: { device?: Row; revision: number }) {
 
 export function DeviceManager() {
   const theme = useAdbTheme()
+  const palette = useApp((state) => state.prefs.palette)
   const { rows, loading, refreshed, refresh, remove, error } = useDevices()
   const [host, setHost] = useState('')
   const [port, setPort] = useState('')
@@ -248,7 +251,7 @@ export function DeviceManager() {
     }
   }
   return (
-    <div className="shell manager-shell" data-theme={theme}>
+    <div className="shell manager-shell" {...paletteProps(palette, theme)}>
       <div className="adb">
         <div className="device-panel manager">
           <div className="device-toolbar">

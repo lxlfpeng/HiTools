@@ -155,7 +155,7 @@ export default function IdGenerator() {
   return (
     <div className="tool id-page">
       <header>
-        <span className="tile purple">
+        <span className="tile">
           <Fingerprint />
         </span>
         <div>

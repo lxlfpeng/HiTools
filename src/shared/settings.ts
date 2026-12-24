@@ -1,7 +1,12 @@
 import type { Digests, HashFilter, HistoryAction, HistoryPage } from './hash'
 export type Theme = 'light' | 'dark' | 'system'
-export interface Settings {
+export const paletteIds = ['blue', 'green', 'purple', 'orange', 'cyan'] as const
+export type Palette = (typeof paletteIds)[number]
+export interface Appearance {
   theme: Theme
+  palette: Palette
+}
+export interface Settings extends Appearance {
   compact: boolean
   folded: string[]
   layout: 'grid' | 'list'
@@ -66,6 +71,7 @@ export function settings(input?: unknown): Settings {
   const data = input && typeof input === 'object' ? (input as Partial<Settings>) : {}
   return {
     theme: data.theme === 'dark' || data.theme === 'light' ? data.theme : 'system',
+    palette: paletteIds.find((id) => id === data.palette) ?? 'blue',
     compact: data.compact === true,
     folded: ids(data.folded),
     layout: data.layout === 'list' ? 'list' : 'grid',

@@ -202,5 +202,6 @@ function watchTheme(change: () => void) {
 export function useAdbTheme() {
   const preference = useApp((state) => state.prefs.theme)
   const system = useSyncExternalStore(watchTheme, systemTheme.get)
-  return preference === 'system' ? system : preference
+  if (preference !== 'system') return preference
+  return system === 'dark' ? 'dark' : 'light'
 }

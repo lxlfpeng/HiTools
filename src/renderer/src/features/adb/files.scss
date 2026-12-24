@@ -3,7 +3,7 @@
 .adb .device-processes,
 .adb .device-apps,
 .adb .device-files {
-  --luna-color-primary: #299c38;
+  --luna-color-primary: var(--primary);
   --luna-color-border: #d0d3d7;
   --luna-color-text: #24272b;
   --files-bg: #fff;
@@ -13,7 +13,6 @@
     --luna-color-text-dark: #eee;
     --luna-color-text: #eee;
     --luna-color-border: #505459;
-    --luna-color-primary: #43b54b;
     --files-bg: #292c2f;
     --files-hover: #383b3e;
     --files-active: #45484b;
@@ -175,13 +174,14 @@
       tr:nth-child(even) {
         background: var(--files-hover);
       }
-      tr.luna-data-grid-selected,
       tr.luna-data-grid-selectable:hover {
         background: var(--files-active);
       }
-      &:focus tr.luna-data-grid-selected {
-        background: #29853d;
-        color: white;
+      tr.luna-data-grid-selected,
+      &:focus tr.luna-data-grid-selected,
+      tr[aria-selected='true'] {
+        background: var(--pressed);
+        color: var(--pressed-fg);
       }
     }
   }
@@ -205,21 +205,16 @@
     .luna-icon-list-item[aria-selected='true'] .luna-icon-list-icon {
       background: color-mix(in srgb, var(--luna-color-primary) 23%, var(--files-bg));
     }
-    .luna-data-grid tr[aria-selected='true'] {
-      background: #29853d;
-      color: white;
-    }
     .device-selection-box {
-      --selection-color: var(--app-highlight, var(--luna-color-primary));
       position: absolute;
       z-index: 2;
       pointer-events: none;
-      border: 1px solid var(--selection-color);
-      background: color-mix(in srgb, var(--selection-color) 15%, transparent);
+      border: 1px solid var(--luna-color-primary);
+      background: color-mix(in srgb, var(--luna-color-primary) 15%, transparent);
     }
   }
   .device-list.drop .device-placeholder {
-    background: color-mix(in srgb, var(--files-bg) 86%, #36b74c);
+    background: color-mix(in srgb, var(--files-bg) 86%, var(--luna-color-primary));
     border: 2px dashed var(--luna-color-primary);
   }
   .device-placeholder {

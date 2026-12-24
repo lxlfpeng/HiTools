@@ -156,6 +156,7 @@ else {
       writeFileSync(file + '.tmp', JSON.stringify(data), { mode: 0o600 })
       renameSync(file + '.tmp', file)
       nativeTheme.themeSource = data.theme
+      setAppearance(data)
     })
     const saving = installDocuments(() => main)
     const savingMarkdown = installMarkdown(() => main)
@@ -164,14 +165,15 @@ else {
     installHashes(() => main, profile)
     installApkCenter(() => main, profile)
     installHttp(() => main)
-    const deviceBusy = installAdb(() => main)
+    const initial = loadSettings()
+    const { deviceBusy, setAppearance } = installAdb(() => main, initial)
     installAppUpdates(() => main, profile, () => loadSettings().autoCheckUpdates, deviceBusy)
     const command = (label: string, accelerator: string, id: string) => ({
       label,
       accelerator,
       click: () => main?.webContents.send('document:command', id)
     })
-    nativeTheme.themeSource = loadSettings().theme
+    nativeTheme.themeSource = initial.theme
     const menu = Menu.buildFromTemplate([
       {
         label: 'HiTools',

@@ -1,3 +1,5 @@
+@use '../../styles/select';
+
 .adb .device-shell {
   background: #f7f8fa;
   [data-theme='dark'] & {
@@ -58,12 +60,14 @@
   }
 }
 .luna-command-palette {
+  --luna-color-primary: var(--native-selection);
   z-index: 1000;
 }
 .adb .device-logs {
   .device-toolbar {
     select {
       padding: 0 3px;
+      @include select.arrow(3px);
     }
     .adb-filter {
       min-width: 56px;

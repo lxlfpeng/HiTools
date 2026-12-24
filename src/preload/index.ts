@@ -102,11 +102,11 @@ const desktop: Desktop = {
         ipcRenderer.removeListener('adb:apk-progress', listener)
       }
     },
-    onManagerTheme(receive) {
+    onAppearance(receive) {
       const listener = (_: Electron.IpcRendererEvent, data: Parameters<typeof receive>[0]) => receive(data)
-      ipcRenderer.on('adb:manager-theme', listener)
+      ipcRenderer.on('adb:appearance', listener)
       return () => {
-        ipcRenderer.removeListener('adb:manager-theme', listener)
+        ipcRenderer.removeListener('adb:appearance', listener)
       }
     },
     onManager(receive) {

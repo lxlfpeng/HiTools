@@ -9,6 +9,19 @@ test('malformed settings use safe defaults and extra fields are discarded', () =
   assert.deepEqual(settings({ recent: ['json', 'json', '../../x', 9, 'jwt'] }).recent, ['json', 'jwt'])
 })
 
+test('palettes are independent of appearance mode and older profiles stay classic blue', () => {
+  for (const theme of ['light', 'dark', 'system']) {
+    const defaults = settings({ theme })
+    assert.equal(defaults.palette, 'blue')
+    for (const palette of ['blue', 'green', 'purple', 'orange', 'cyan']) {
+      assert.deepEqual(settings({ theme, palette }), { ...defaults, palette })
+    }
+    for (const palette of ['red', 'graphite', '__proto__', null, ['green']]) {
+      assert.deepEqual(settings({ theme, palette }), defaults)
+    }
+  }
+})
+
 test('legacy favorites are discarded without affecting other preferences', () => {
   const prefs = { layout: 'list', folded: ['dev'], recent: ['json'] }
   assert.deepEqual(settings({ ...prefs, favorites: ['jwt'] }), settings(prefs))

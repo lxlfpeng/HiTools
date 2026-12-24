@@ -1,3 +1,5 @@
+@use '../../styles/actions';
+
 .flat-dialog .flat-content:has(> .wireless-pair) {
   padding-block: 10px;
 }
@@ -121,10 +123,6 @@
     }
   }
   .pair-submit {
-    color: white;
-    background: var(--native-selection);
-    &:hover:enabled {
-      filter: brightness(1.08);
-    }
+    @include actions.primary;
   }
 }

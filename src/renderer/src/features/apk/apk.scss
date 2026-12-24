@@ -1,3 +1,6 @@
+@use '../../styles/actions';
+@use '../../styles/select';
+
 .apk-page {
   position: relative;
   display: flex;
@@ -23,15 +26,10 @@
       background: var(--hover);
     }
     &.primary {
-      background: #3066d8;
-      color: white;
-      border-color: transparent;
       padding: 9px 22px;
       font-size: 14px;
       margin-top: 24px;
-      &:hover {
-        background: #2155c5;
-      }
+      @include actions.primary;
     }
   }
   h1 {
@@ -334,9 +332,6 @@
     label:focus-within {
       border-color: var(--primary);
     }
-    input::placeholder {
-      color: var(--hint);
-    }
     input {
       min-width: 0;
       flex: 1;
@@ -345,6 +340,7 @@
     }
     select {
       max-width: 175px;
+      @include select.arrow(10px);
     }
     span {
       margin-left: auto;

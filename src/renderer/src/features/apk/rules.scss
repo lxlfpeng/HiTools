@@ -1,3 +1,6 @@
+@use '../../styles/actions';
+@use '../../styles/select';
+
 .rule-center {
   display: grid;
   grid-template-columns: 155px minmax(0, 1fr);
@@ -30,13 +33,11 @@
       background: var(--tone);
     }
     &.accent {
-      background: #3066d8;
-      border-color: #3066d8;
-      color: white;
-      &:hover:enabled {
-        background: #2455ba;
-      }
+      @include actions.primary;
     }
+  }
+  select {
+    @include select.arrow(9px);
   }
   input:focus-visible,
   label:focus-within {
@@ -188,6 +189,7 @@
   border: 1px solid var(--box-line);
   padding: 3px 6px;
   border-radius: 5px;
+  @include select.arrow(6px, 3px);
 }
 .rule-dot {
   display: inline-block;

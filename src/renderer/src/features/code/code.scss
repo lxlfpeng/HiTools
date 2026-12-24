@@ -1,3 +1,5 @@
+@use '../../styles/select';
+
 .code-page {
   .flat-toolbar {
     padding: 0 16px;
@@ -10,6 +12,7 @@
     border: 1px solid var(--btn-line);
     border-radius: 5px;
     padding: 4px;
+    @include select.arrow(4px, 4px);
   }
   .flat-split {
     margin: 5px 16px 10px;
@@ -53,7 +56,7 @@
     }
     .cm-gutters {
       background: var(--code-bg);
-      color: var(--gutter);
+      color: var(--hint);
       border-color: var(--gutter-line);
     }
     .cm-content {
@@ -65,7 +68,7 @@
       padding: 0 9px;
     }
     .cm-placeholder {
-      color: var(--muted);
+      color: var(--hint);
     }
   }
 }

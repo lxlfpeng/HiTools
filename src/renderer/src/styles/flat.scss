@@ -1,3 +1,6 @@
+@use 'actions';
+@use 'select';
+
 // HiTools FlatLightLaf / FlatDarkLaf and RSyntaxTextArea idea.xml / dark.xml.
 .shell {
   --bg: #f2f2f2;
@@ -95,6 +98,7 @@
   --box: #fff;
   --box-line: #ced6e1;
   --hint: #58667b;
+  --select-arrow: #{select.chevron('58667b')};
   --accent-link: #2356bc;
   --tone: #edf2fa;
   --warning: #965600;
@@ -105,6 +109,7 @@
     --box: #292e34;
     --box-line: #535c66;
     --hint: #aebacd;
+    --select-arrow: #{select.chevron('aebacd')};
     --accent-link: #99bcff;
     --tone: #303843;
     --warning: #ffca7a;
@@ -112,6 +117,10 @@
     --success: #56e5ac;
     --hash: #a9c6ff;
   }
+}
+:where(.flat-page, .apk-page, .app-stats, .rule-center, .adb) input::placeholder,
+.flat-page textarea::placeholder {
+  color: var(--hint);
 }
 .flat-page {
   display: flex;
@@ -188,25 +197,10 @@
   .text-actions button {
     min-width: 94px;
     font-weight: bold;
-    color: white;
-    background: #3566d6;
-    border: 1px solid #3566d6;
+    border: 1px solid transparent;
     border-radius: 6px;
-    &:hover:enabled {
-      background: #4477e6;
-    }
-    &:disabled {
-      background: #4b515a;
-      border-color: #707986;
-      color: #c4cbd4;
-      opacity: 1;
-    }
+    @include actions.primary;
   }
-}
-[data-theme='light'] .flat-page .text-actions button:disabled {
-  background: #e6eaf0;
-  border-color: #b6bfcc;
-  color: #606c7b;
 }
 .flat-row {
   display: flex;

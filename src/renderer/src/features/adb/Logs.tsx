@@ -397,7 +397,8 @@ export function Logs() {
           {visible.length} / {rows.length} 条
         </span>
       </div>
-      {popup && createPortal(<Menu popup={popup} close={() => menu(undefined)} />, document.body)}
+      {popup &&
+        createPortal(<Menu popup={popup} close={() => menu(undefined)} />, document.querySelector('.shell')!)}
     </div>
   )
 }

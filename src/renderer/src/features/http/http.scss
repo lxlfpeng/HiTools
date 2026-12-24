@@ -1,3 +1,6 @@
+@use '../../styles/actions';
+@use '../../styles/select';
+
 .http-page {
   --http-line: color-mix(in srgb, var(--box-line) 64%, var(--box));
   --http-soft: color-mix(in srgb, var(--tone) 58%, var(--box));
@@ -60,6 +63,7 @@
       height: 25px;
       border-right: 1px solid var(--box-line);
       font: 700 14px var(--mono);
+      @include select.arrow(10px);
     }
     input {
       flex: 1;
@@ -70,19 +74,18 @@
     }
   }
   .send {
-    background: #3167dc;
-    color: white;
     font-weight: 600;
     font-size: 14px;
     width: 98px;
     height: 42px;
     border-radius: 8px;
     gap: 9px;
-    &:hover {
-      background: #2659ca;
-    }
     &.cancel {
       background: #b54340;
+      color: white;
+    }
+    &:not(.cancel) {
+      @include actions.primary;
     }
   }
   .http-action,
@@ -150,6 +153,7 @@
       font-size: 12px;
       select {
         font-variant-numeric: tabular-nums;
+        @include select.arrow(0px, 0px);
       }
     }
   }
@@ -198,7 +202,6 @@
       font: 13px var(--mono);
     }
     input[type='checkbox'] {
-      accent-color: var(--primary);
       cursor: pointer;
     }
     span:not(:first-child) {

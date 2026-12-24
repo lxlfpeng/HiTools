@@ -1,0 +1,114 @@
+// Keep classic blue and the JSON workspace on the original FlatLaf tokens.
+// Scope the alternatives to the chrome, home, dialogs and individual tool hosts.
+.shell[data-palette]:not([data-palette='blue']) {
+  &.manager-shell,
+  > :not(.workspace),
+  .bar.chrome,
+  main:not(.workspace-page),
+  .page-host:not([data-tool='json']) {
+    --primary: var(--palette-color);
+    --accent-link: light-dark(
+      color-mix(in srgb, var(--primary) 82%, black),
+      color-mix(in srgb, var(--primary) 76%, white)
+    );
+    --hash: var(--accent-link);
+    --underline: var(--primary);
+    --native-selection: color-mix(in srgb, var(--palette-base) 92%, black);
+    --pressed-fg: var(--accent-link);
+    --pressed: color-mix(in srgb, var(--primary) 16%, light-dark(white, #22262d));
+    --tone: color-mix(in srgb, var(--primary) 7%, light-dark(white, #292e34));
+    --tint: light-dark(
+      color-mix(in srgb, var(--primary) 10%, white),
+      color-mix(in srgb, var(--primary) 16%, #161a22)
+    );
+    --hero-a: color-mix(in srgb, var(--primary) 5%, light-dark(white, #303339));
+    --hero-b: var(--pressed);
+  }
+
+  .hero {
+    --hero-dot: color-mix(in srgb, var(--primary) 16%, transparent);
+    --key: var(--palette-base);
+    --key-light: color-mix(in srgb, var(--key) 54%, white);
+    --key-highlight: color-mix(in srgb, var(--key) 26%, white);
+    --key-shade: color-mix(in srgb, var(--key) 84%, black);
+    --key-shadow: color-mix(in srgb, var(--key) 68%, black);
+  }
+
+  > aside {
+    --hover: color-mix(in srgb, var(--primary) 6%, light-dark(#f3f5f9, #24272d));
+    .nav[aria-current] {
+      color: var(--accent-link);
+    }
+  }
+}
+
+// Native controls and text selections in tools. JSON keeps its own editor colors.
+.page-host:not([data-tool='json']),
+.manager-shell,
+.cast-shell > .cast-view {
+  accent-color: var(--primary);
+  --code-selected: var(--primary);
+
+  input:is([type='checkbox'], [type='radio'], [type='range']):focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background-color: var(--primary);
+    color: light-dark(white, #161a22);
+  }
+}
+
+.palette-picker {
+  display: flex;
+  gap: 8px;
+
+  label {
+    position: relative;
+    display: grid;
+    justify-items: center;
+    gap: 7px;
+    width: 52px;
+    padding: 5px 0 2px;
+    color: var(--hint);
+    font-size: 12px;
+    border-radius: 6px;
+    &:hover {
+      background: var(--tone);
+    }
+    &:has(:checked) {
+      color: var(--accent-link);
+      font-weight: 600;
+    }
+    &:has(:focus-visible) {
+      outline: 2px solid var(--primary);
+      outline-offset: 1px;
+    }
+  }
+
+  input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    cursor: pointer;
+    opacity: 0;
+  }
+  span {
+    display: grid;
+    place-items: center;
+    width: 23px;
+    height: 23px;
+    border-radius: 50%;
+    color: light-dark(white, #161a22);
+    svg {
+      stroke-width: 3;
+    }
+  }
+  input:checked + span {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+}

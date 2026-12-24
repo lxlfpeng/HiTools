@@ -1,3 +1,6 @@
+@use '../../styles/actions';
+@use '../../styles/select';
+
 .qr-page {
   padding-bottom: 16px;
   gap: 12px;
@@ -13,6 +16,7 @@
     border-radius: 5px;
     padding: 4px 6px;
     font: inherit;
+    @include select.arrow(6px);
   }
   .qr-panes {
     &[hidden] {
@@ -68,7 +72,6 @@
     }
     input {
       margin: 0;
-      accent-color: var(--native-selection);
       cursor: pointer;
       &:focus-visible {
         outline: 2px solid var(--underline);
@@ -128,9 +131,8 @@
     svg {
       color: var(--accent-link);
     }
+    @include actions.primary-label(span);
     span {
-      background: #3566d6;
-      color: white;
       border-radius: 6px;
       padding: 7px 16px;
     }

@@ -2640,6 +2640,20 @@ test('screen capture copies PNG, exports rotated pixels, resets and recaptures',
   await dialog().getByAltText('设备截图').waitFor()
   assert.equal((await read('commands')).match(/exec-out screencap/g)?.length, 3)
 })
+
+async function checkMenuColors() {
+  const menu = page.getByRole('menu')
+  const colors = await menu.evaluate((el) => {
+    const style = getComputedStyle(el)
+    return [style.backgroundColor, style.color]
+  })
+  const shell = await page.locator('.shell').evaluate((el) => {
+    const style = getComputedStyle(el)
+    return [style.backgroundColor, style.color]
+  })
+  assert.deepEqual(colors, shell)
+}
+
 test('terminal palette, context menu and session close work on the selected terminal', async () => {
   await tab('终端')
   const term = panel.locator('.xterm-screen:visible')
@@ -2659,6 +2673,7 @@ test('terminal palette, context menu and session close work on the selected term
   await page.keyboard.press('Enter')
   await until(async () => (await read('terminal-input')).endsWith('battery\r'))
   await term.click({ button: 'right' })
+  await checkMenuColors()
   await page.getByRole('menuitem', { name: '重置' }).click()
   await until(async () => (await read('commands')).match(/-tt/g)?.length === 2)
   await button('新建终端').click()
@@ -2712,6 +2727,7 @@ test('log views switch, filter, copy by context menu and clear only the local di
   await until(async () => (await panel.locator('.luna-logcat-pid').count()) === 0)
   await button('自动换行').click()
   await text('test warning').click({ button: 'right' })
+  await checkMenuColors()
   await page.getByRole('menuitem', { name: '复制' }).waitFor()
   await page.getByRole('menuitem', { name: '清屏' }).click()
   await until(async () => (await panel.locator('.luna-logcat-message').count()) === 0)

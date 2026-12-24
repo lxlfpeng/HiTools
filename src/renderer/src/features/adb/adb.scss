@@ -1,3 +1,6 @@
+@use '../../styles/actions';
+@use '../../styles/select';
+
 .adb {
   height: 100%;
   display: flex;
@@ -23,10 +26,10 @@
   }
   select {
     cursor: pointer;
+    @include select.arrow(7px);
   }
   input[type='checkbox'] {
     margin: 0 5px 0 0;
-    accent-color: var(--native-selection);
   }
   .spacer {
     flex: 1;
@@ -338,7 +341,6 @@
     width: 15px;
     height: 15px;
     margin: 0;
-    accent-color: var(--native-selection);
   }
   .source-path input {
     flex: 1;
@@ -379,13 +381,8 @@
     }
     &.source-save {
       padding: 0 20px;
-      color: white;
       font-weight: 600;
-      background: #3566dc;
-      border-color: transparent;
-      &:enabled:hover {
-        background: #2856c9;
-      }
+      @include actions.primary;
     }
   }
 }

@@ -1,0 +1,23 @@
+// Chromium reserves 16px for the arrow and 1px above and below the text.
+// Supply the original vertical padding only for controls with automatic height.
+@mixin arrow($inset, $vertical: null) {
+  text-overflow: ellipsis;
+  @media (forced-colors: none) {
+    appearance: none;
+    padding-right: $inset + 16px;
+    line-height: normal;
+    @if $vertical != null {
+      padding-block: $vertical + 1px;
+    }
+    background-image: var(--select-arrow);
+    background-repeat: no-repeat;
+    background-position: right min(9px, $inset + 5px) center;
+    @if $inset < 6px {
+      background-size: 8px auto;
+    }
+  }
+}
+
+@function chevron($hex) {
+  @return url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='m1 1 4 4 4-4' fill='none' stroke='%23#{$hex}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}

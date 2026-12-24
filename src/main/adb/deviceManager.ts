@@ -25,10 +25,6 @@ export function createDeviceManager(owner: BrowserWindow) {
   })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (e) => e.preventDefault())
-  const syncTheme = () => win.webContents.send('adb:manager-theme', nativeTheme.themeSource)
-  nativeTheme.on('updated', syncTheme)
-  win.webContents.on('did-finish-load', syncTheme)
-  win.once('closed', () => nativeTheme.off('updated', syncTheme))
   win.once('ready-to-show', () => win.show())
   const url = new URL(owner.webContents.getURL())
   url.hash = 'devices'

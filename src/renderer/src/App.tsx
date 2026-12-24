@@ -7,6 +7,7 @@ import { Suspense, useEffect, useState, useRef } from 'react'
 import { ConfigProvider, Segmented, Spin, Switch, theme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   Keyboard,
@@ -26,7 +27,8 @@ import { useApp } from './store'
 import { ToolNavigation } from './components/ToolNavigation'
 import { Artwork } from './components/Artwork'
 import logo from './assets/hitools.png'
-import type { Theme } from '../../shared/settings'
+import { paletteIds, type Theme } from '../../shared/settings'
+import { paletteProps, palettes } from './palettes'
 
 const mac = window.desktop.platform === 'darwin'
 const mod = mac ? '⌘' : 'Ctrl'
@@ -185,6 +187,28 @@ function Dialogs() {
             />
           </div>
           <div className="option">
+            主题配色
+            <div className="palette-picker" role="radiogroup" aria-label="主题配色">
+              {paletteIds.map((id) => {
+                const { label, light, dark } = palettes[id]
+                return (
+                  <label key={id}>
+                    <input
+                      type="radio"
+                      name="palette"
+                      checked={prefs.palette === id}
+                      onChange={() => update({ palette: id })}
+                    />
+                    <span style={{ backgroundColor: `light-dark(${light}, ${dark})` }}>
+                      {prefs.palette === id && <Check size={15} aria-hidden />}
+                    </span>
+                    {label}
+                  </label>
+                )
+              })}
+            </div>
+          </div>
+          <div className="option">
             <span>
               记录最近使用的工具<small>只保存工具名称，关闭后清空记录</small>
             </span>
@@ -230,6 +254,7 @@ export default function App() {
   const { routes, cursor, go, move, show, prefs, update, failed } = useApp()
   const [systemDark, setDark] = useState(media.matches)
   const dark = prefs.theme === 'system' ? systemDark : prefs.theme === 'dark'
+  const palette = palettes[prefs.palette]
   const route = routes[cursor]
   const current = lookup(route)
   const visited = useRef(new Set<string>())
@@ -310,12 +335,27 @@ export default function App() {
       locale={zhCN}
       theme={{
         algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
-        token: { colorPrimary: '#386df6', borderRadius: 8, fontFamily: 'inherit' }
+        components:
+          dark && prefs.palette !== 'blue'
+            ? {
+                Switch: {
+                  colorPrimary: palette.dark,
+                  colorPrimaryHover: 'var(--accent-link)',
+                  handleBg: '#161a22',
+                  colorTextQuaternary: '#898e96'
+                }
+              }
+            : undefined,
+        token: {
+          colorPrimary: prefs.palette === 'blue' ? '#386df6' : palette.light,
+          borderRadius: 8,
+          fontFamily: 'inherit'
+        }
       }}
     >
       <div
         className={'shell ' + (compact ? 'compact ' : '') + (mac ? 'mac' : '')}
-        data-theme={dark ? 'dark' : 'light'}
+        {...paletteProps(prefs.palette, dark ? 'dark' : 'light')}
       >
         <aside>
           {!toggleInBar && <div className="chrome">{sidebarToggle}</div>}
@@ -381,7 +421,7 @@ export default function App() {
               .map((tool) => {
                 const View = tool.view
                 return (
-                  <div className="page-host" key={tool.id} hidden={route !== tool.id}>
+                  <div className="page-host" data-tool={tool.id} key={tool.id} hidden={route !== tool.id}>
                     <Suspense fallback={<Spin />}>
                       <View />
                     </Suspense>
