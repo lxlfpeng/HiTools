@@ -4,6 +4,7 @@ import { Split } from '../components/widgets'
 import { Tabs, Copy, useCommand } from './shared'
 import { CodeEditor } from './code/CodeEditor'
 import { languages, fileLanguage, extensions } from './code/languages'
+import { useToolDormant } from './useDormant'
 import { useWorkerJob } from './useWorkerJob'
 import './code/code.scss'
 
@@ -19,6 +20,7 @@ export default function Code() {
   const input = useRef<EditorView | null>(null)
   const revision = useRef(0)
   const job = useWorkerJob()
+  const dormant = useToolDormant('format')
   function reset() {
     revision.current++
     job.cancel()
@@ -185,7 +187,7 @@ export default function Code() {
                 保存文件
               </button>
             </div>
-            <CodeEditor {...settings} value={output} />
+            {!dormant && <CodeEditor {...settings} value={output} />}
           </div>
         }
       />

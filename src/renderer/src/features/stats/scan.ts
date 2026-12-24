@@ -2,7 +2,6 @@ import type { AdbResults, InstalledApp } from '../../../../shared/adb'
 import type { RuleSnapshot } from '../../../../shared/apk'
 import { readInstalled } from '../apk/readInstalled'
 import { appLabel, fingerprints, pickApps, reuse, type Row, type Scope, type ScanMode } from './model'
-import { scanCatalog, type RuleIcon } from './icons'
 import { cache } from './cache'
 import type { Work, Output } from './scan.worker'
 
@@ -10,8 +9,6 @@ export const reason = (e: unknown) =>
   String(e).replace(/^.*?invoking remote method .*?: (?:Error: )?|^Error: /, '')
 type Inventory = AdbResults['scanApps']
 export interface Progress {
-  details: import('./explain').Details
-  icons: ReadonlyMap<string, RuleIcon>
   total: number
   rows: Row[]
   reused: number
@@ -21,8 +18,6 @@ export interface Progress {
   warning: string
 }
 export const initial: Progress = {
-  icons: new Map(),
-  details: {},
   total: 0,
   rows: [],
   reused: 0,
@@ -52,6 +47,7 @@ function analyzer(rules: RuleSnapshot, signal: AbortSignal) {
       const timer = setTimeout(() => fail('分析超时'), 90000)
       const cancel = () => fail('已停止')
       function off() {
+        if (worker) worker.onmessage = worker.onerror = worker.onmessageerror = null
         clearTimeout(timer)
         signal.removeEventListener('abort', cancel)
       }
@@ -78,7 +74,11 @@ function analyzer(rules: RuleSnapshot, signal: AbortSignal) {
   return { process, dispose }
 }
 
-export async function scan(
+export function scan(...args: Parameters<typeof runScan>) {
+  return cache.duringScan(() => runScan(...args))
+}
+
+async function runScan(
   request: Request | RefreshRequest,
   signal: AbortSignal,
   started: (t: Target, rules: RuleSnapshot) => void,
@@ -103,9 +103,9 @@ export async function scan(
   const hash = await fingerprints(rules, request.mode)
   signal.throwIfAborted()
   started(t, rules)
-  const state = {
+  const state: Progress = {
     ...initial,
-    ...(refresh ? {} : scanCatalog(rules.catalog)),
+    rows: [],
     total: apps.length,
     warning: refresh ? '' : rules.warnings.join(' · ')
   }
@@ -114,7 +114,7 @@ export async function scan(
   let painted = -Infinity
   function flush() {
     painted = performance.now()
-    update({ ...state })
+    update({ ...state, rows: state.rows.slice() })
   }
   function report(stage: string) {
     state.stage = stage
@@ -182,7 +182,7 @@ export async function scan(
                 report
               )
             }
-            report(use === 'match' ? '重新匹配 SDK' : quick ? '解析清单与匹配 SDK' : '解析安装包与匹配 SDK')
+            report(use === 'match' ? '重新匹配规则' : quick ? '分析清单与原生库' : '分析安装包')
             const result = await parser.process({ pkg: app.id, input })
             signal.throwIfAborted()
             if (refresh && result.data.partial) throw Error('本次读取不完整')
@@ -199,7 +199,7 @@ export async function scan(
           row = { ...app, error: reason(e) }
         }
         signal.throwIfAborted()
-        state.rows = [...state.rows, row]
+        state.rows.push(row)
         report('')
       }
     }

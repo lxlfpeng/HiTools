@@ -10,6 +10,7 @@ declare global {
 interface State {
   pendingApk?: import('../../shared/adb').InstalledApp
   pendingJson?: string
+  historyTarget?: 'hash' | 'adb'
   notice?: { title: string; description: string }
   sessionError?: boolean
   restoreJson: boolean

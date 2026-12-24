@@ -188,8 +188,11 @@
     .danger {
       color: var(--error);
     }
-    span {
-      color: var(--warning);
+    span:not(.stat-warning) {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--hint);
     }
     button:hover:not(:disabled) {
       color: var(--accent-link);
@@ -384,6 +387,21 @@
     }
     .stat-link {
       margin-bottom: 8px;
+    }
+  }
+  .stat-panes[data-section='pack'] .stat-description[data-expanded='false'] {
+    -webkit-line-clamp: 6;
+  }
+  .stat-evidence {
+    user-select: text;
+    margin-bottom: 12px;
+    summary {
+      cursor: pointer;
+      color: var(--accent-link);
+    }
+    p {
+      margin: 6px 0;
+      line-height: 1.5;
     }
   }
   .stat-tags {

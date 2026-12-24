@@ -13,6 +13,7 @@ export interface MarkdownBridge {
     as: boolean
   ): Promise<{ id: string; name: string } | undefined>
   image(id: string, path: string): Promise<string | undefined>
+  collapse(id: string): void
   release(id: string): void
   discard(name: string): boolean
 }

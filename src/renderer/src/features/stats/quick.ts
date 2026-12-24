@@ -1,5 +1,17 @@
 import { parseAndroidManifest, type ApkInfo } from '../../../../../vendor/libchecker/apk.js'
 import type { QuickFeatures } from '../../../../shared/adb'
+import type { RuleSnapshot } from '../../../../shared/apk.ts'
+import { compileInspector } from '../apk/inspect.ts'
+import { quickRules } from './hardening.ts'
+
+export function quickInspector(snapshot: RuleSnapshot) {
+  const create = compileInspector(quickRules(snapshot))
+  return (libraries: ApkInfo['nativeLibraries']) => {
+    const { parserProfile, result } = create()
+    for (const { path } of libraries) parserProfile.onEntry('', path)
+    return result
+  }
+}
 
 export function quickInfo({ id, manifest, libraries }: QuickFeatures): ApkInfo {
   const binary = atob(manifest)

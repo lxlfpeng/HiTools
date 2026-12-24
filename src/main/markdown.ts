@@ -32,6 +32,32 @@ export function installMarkdown(getWindow: () => BrowserWindow | null) {
   const entries = new Map<string, string>()
   const ids = new Map<string, string>()
   const opened = new Map<string, Opened>()
+  // Path ownership follows the visible tree and the open documents independently.
+  let root: string | undefined
+  const listed = new Set<string>()
+  const branches = new Map<string, Set<string>>()
+  const pending = new Map<string, symbol>()
+  function forget(id: string) {
+    if (listed.has(id) || opened.has(id)) return
+    const path = entries.get(id)
+    if (path) ids.delete(path)
+    entries.delete(id)
+  }
+  function collapse(id: string) {
+    pending.delete(id)
+    const children = branches.get(id)
+    branches.delete(id)
+    if (children) for (const child of children) removeBranch(child)
+  }
+  function removeBranch(id: string) {
+    collapse(id)
+    listed.delete(id)
+    forget(id)
+  }
+  function release(id: string) {
+    opened.delete(id)
+    forget(id)
+  }
   let saving = false
   let owner: BrowserWindow | undefined
   function sender(event: Pick<IpcMainInvokeEvent, 'senderFrame'>) {
@@ -40,6 +66,10 @@ export function installMarkdown(getWindow: () => BrowserWindow | null) {
     if (owner !== win) {
       owner = win
       const reset = () => {
+        root = undefined
+        listed.clear()
+        branches.clear()
+        pending.clear()
         entries.clear()
         ids.clear()
         opened.clear()
@@ -65,33 +95,59 @@ export function installMarkdown(getWindow: () => BrowserWindow | null) {
   }
   ipcMain.handle('md:folder', async (event) => {
     const choice = await dialog.showOpenDialog(sender(event), { properties: ['openDirectory'] })
-    if (!choice.canceled) return entry(await realpath(choice.filePaths[0]), true)
+    if (choice.canceled) return
+    const path = await realpath(choice.filePaths[0])
+    if (root) removeBranch(root)
+    const folder = entry(path, true)
+    root = folder.id
+    listed.add(root)
+    return folder
+  })
+  ipcMain.on('md:collapse', (event, id: string) => {
+    sender(event)
+    collapse(id)
   })
   ipcMain.handle('md:list', async (event, id: string) => {
     sender(event)
-    const path = await checked(resolve(id), true)
-    return (await readdir(path, { withFileTypes: true }))
-      .filter(
-        (item) =>
-          !item.name.startsWith('.') && (item.isDirectory() || (item.isFile() && markdown.test(item.name)))
-      )
-      .map((item) => entry(join(path, item.name), item.isDirectory()))
-      .sort(
-        (a, b) =>
-          Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
-      )
+    const directory = resolve(id)
+    const token = Symbol()
+    pending.set(id, token)
+    try {
+      const path = await checked(directory, true)
+      const items = await readdir(path, { withFileTypes: true })
+      // A collapsed or replaced tree must not be repopulated by a late read.
+      if (pending.get(id) !== token || !listed.has(id)) return []
+      const children = items
+        .filter(
+          (item) =>
+            !item.name.startsWith('.') && (item.isDirectory() || (item.isFile() && markdown.test(item.name)))
+        )
+        .map((item) => entry(join(path, item.name), item.isDirectory()))
+        .sort(
+          (a, b) =>
+            Number(b.folder) - Number(a.folder) || a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
+        )
+      const next = new Set(children.map((child) => child.id))
+      for (const child of branches.get(id) ?? []) if (!next.has(child)) removeBranch(child)
+      for (const child of next) listed.add(child)
+      branches.set(id, next)
+      return children
+    } finally {
+      if (pending.get(id) === token) pending.delete(id)
+    }
   })
   ipcMain.handle('md:open', async (event, id?: string) => {
     const win = sender(event)
+    let path: string
     if (!id) {
       const choice = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: filter })
       if (choice.canceled) return
-      id = entry(await realpath(choice.filePaths[0])).id
-    }
-    const path = resolve(id)
+      path = await realpath(choice.filePaths[0])
+    } else path = resolve(id)
     if (!markdown.test(path)) throw Error('请选择 Markdown 文件')
     const data = await readFile(await checked(path))
     const text = new TextDecoder('utf-8', { fatal: true }).decode(data)
+    id = entry(path).id
     if (!opened.has(id))
       opened.set(id, {
         hash: digest(data),
@@ -103,7 +159,7 @@ export function installMarkdown(getWindow: () => BrowserWindow | null) {
   })
   ipcMain.on('md:release', (event, id: string) => {
     sender(event)
-    opened.delete(id)
+    release(id)
   })
   ipcMain.handle('md:image', async (event, id: string, src: string) => {
     sender(event)
@@ -197,7 +253,7 @@ export function installMarkdown(getWindow: () => BrowserWindow | null) {
           await atomicWrite(path, (file) => file.writeFile(data))
         })
         const saved = entry(path)
-        if (id && saved.id !== id) opened.delete(id)
+        if (id && saved.id !== id) release(id)
         opened.set(saved.id, { hash: digest(data), bom: !!current?.bom, crlf: !!current?.crlf })
         return { name: saved.name, id: saved.id }
       } finally {

@@ -1,3 +1,4 @@
+import { cache } from './features/stats/cache'
 import { initializeSession } from './features/json-ui/session'
 import { createRoot } from 'react-dom/client'
 import { useApp } from './store'
@@ -28,6 +29,7 @@ if (location.hash === '#cast' || location.hash === '#devices') {
       }
       useApp.setState({ version, prefs: preferences })
       root.render(<App />)
+      void cache.trim().catch(() => {})
     })
     .catch(() => {
       root.render(<p>无法加载 HiTools。请重新打开应用。</p>)

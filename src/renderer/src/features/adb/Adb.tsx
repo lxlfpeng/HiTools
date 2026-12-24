@@ -50,6 +50,12 @@ export default function Adb() {
   const logs = useLogLibrary()
   const [offlineLogs, showOfflineLogs] = useState(false)
   const [perfHistory, showPerfHistory] = useState(false)
+  const historyRequested = useApp((s) => s.historyTarget === 'adb')
+  useEffect(() => {
+    if (!historyRequested) return
+    useApp.setState({ historyTarget: undefined })
+    showPerfHistory(true)
+  }, [historyRequested])
   const [managing, setManaging] = useState(false)
   const [selectedTab, setTab] = useState<Page>('概览')
   const [embeddedId, bindEmbedded] = useState<number>()
@@ -286,6 +292,7 @@ export default function Adb() {
           <button onClick={library.clearWarning}>关闭</button>
         </div>
       )}
+      {perfHistory && visible && <PerfHistory close={() => showPerfHistory(false)} />}
       {visible && library.viewer && <CaptureHistory library={library} />}
       <LogLibrary.Provider value={logs}>
         {online ? (
@@ -319,7 +326,6 @@ export default function Adb() {
               >
                 {offlineLogs || logs.file ? '关闭离线日志' : '离线日志'}
               </button>
-              {perfHistory && visible && <PerfHistory close={() => showPerfHistory(false)} />}
             </div>
             {offlineLogs || !!logs.file ? (
               <Target.Provider value={{ serial: '', active: visible }}>

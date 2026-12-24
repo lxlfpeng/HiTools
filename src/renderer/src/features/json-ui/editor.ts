@@ -1,6 +1,6 @@
 import { EditorState, StateEffect, StateField, type Extension } from '@codemirror/state'
 import { Decoration, EditorView, highlightActiveLine, keymap } from '@codemirror/view'
-import { defaultKeymap, history, historyKeymap, insertTab, indentLess } from '@codemirror/commands'
+import { defaultKeymap, historyKeymap, insertTab, indentLess } from '@codemirror/commands'
 import {
   foldKeymap,
   foldedRanges,
@@ -10,6 +10,7 @@ import {
   matchBrackets,
   unfoldEffect
 } from '@codemirror/language'
+import { editorHistory } from '../editorHistory'
 import { sourceEndings } from './lineEndings'
 import { jsonGutter } from './gutter'
 import { json } from '@codemirror/lang-json'
@@ -109,7 +110,7 @@ export function jsonEditorState(initial: string, changed: (undo: boolean) => voi
       json(),
       colorPlugin,
       highlight,
-      history(),
+      editorHistory,
       extra.length
         ? extra
         : [

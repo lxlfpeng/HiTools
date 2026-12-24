@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Clock3, HardDrive, LoaderCircle, Send, CircleAlert } from 'lucide-react'
 import type { HttpResponse } from '../../../../shared/http'
+import { useToolDormant } from '../useDormant'
 import { Copy } from '../shared'
 import { CodeEditor } from '../code/CodeEditor'
 import '../code/code.scss'
@@ -33,8 +34,20 @@ interface Props {
   shortcut: string
 }
 
-export function ResponsePanel({ result, busy, error, shortcut }: Props) {
+export function ResponsePanel(props: Props) {
   const [tab, select] = useState(0)
+  const dormant = useToolDormant('http')
+  return dormant ? null : <ResponseView {...props} tab={tab} select={select} />
+}
+
+function ResponseView({
+  result,
+  busy,
+  error,
+  shortcut,
+  tab,
+  select
+}: Props & { tab: number; select: (index: number) => void }) {
   const pretty = useMemo(() => prettyJson(result), [result])
   const text =
     tab === 1

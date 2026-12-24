@@ -6,13 +6,17 @@ function Branch({ root, open, active, version }: Props) {
   const [children, set] = useState<MarkdownEntry[]>()
   const [error, fail] = useState(false)
   const [expanded, toggle] = useState(new Set<string>())
+  useEffect(() => () => window.desktop.markdown.collapse(root.id), [root.id])
   useEffect(() => {
     let live = true
     fail(false)
     window.desktop.markdown
       .list(root.id)
       .then((items) => {
-        if (live) set(items)
+        if (!live) return
+        set(items)
+        const folders = new Set(items.filter((item) => item.folder).map((item) => item.id))
+        toggle((old) => new Set([...old].filter((id) => folders.has(id))))
       })
       .catch(() => {
         if (live) fail(true)
@@ -70,7 +74,7 @@ export function Files(props: Props & { refresh: () => void }) {
         </button>
       </div>
       <div className="md-entries">
-        <Branch {...props} />
+        <Branch key={props.root.id} {...props} />
       </div>
     </section>
   )

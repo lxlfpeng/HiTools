@@ -12,6 +12,7 @@ export interface Settings extends Appearance {
   layout: 'grid' | 'list'
   trackRecent: boolean
   autoCheckUpdates: boolean
+  statsCacheLimit: 0 | 100 | 200 | 500
   recent: string[]
 }
 export interface JsonFile {
@@ -19,6 +20,7 @@ export interface JsonFile {
   name: string
 }
 export interface Desktop {
+  storage: import('./storage').StorageBridge
   updates: import('./appUpdates').UpdateBridge
   compression: import('./compression').CompressionBridge
   http: import('./http').HttpBridge
@@ -76,6 +78,10 @@ export function settings(input?: unknown): Settings {
     folded: ids(data.folded),
     layout: data.layout === 'list' ? 'list' : 'grid',
     trackRecent: data.trackRecent !== false,
+    statsCacheLimit:
+      data.statsCacheLimit === 100 || data.statsCacheLimit === 200 || data.statsCacheLimit === 500
+        ? data.statsCacheLimit
+        : 0,
     autoCheckUpdates: data.autoCheckUpdates !== false,
     recent: data.trackRecent === false ? [] : ids(data.recent).slice(0, 10)
   }

@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react'
-import { explain, type Details } from './explain'
+import { packVendor } from './hardening'
+import { explain, packExamples } from './explain'
 import { ExplanationPanel } from './Explanation'
 import { permissionInfo } from './permissions'
 import { FeatureIcon } from './FeatureIcon'
-import type { RuleIcon } from './icons'
+import { scanCatalog } from './icons'
+import { useToolDormant } from '../useDormant'
 import { AppIcon } from './AppIcon'
 import { VirtualList } from './VirtualList'
 import { ChevronRight, PackageSearch, Search, RefreshCw } from 'lucide-react'
@@ -22,6 +24,7 @@ import {
 
 const sections = { ...dimensions, apps: '应用列表' }
 type Section = keyof typeof sections
+const tabs: Section[] = [...keys.filter((key) => key !== 'pack'), 'apps', 'pack']
 type Tag = { id: string; name: string; category?: string }
 type TagLine = { kind: Dimension; tags: Tag[]; total: number }
 
@@ -32,18 +35,19 @@ function tagLines(data: Summary | undefined, quick: boolean, width: number) {
   const ctx = document.createElement('canvas').getContext('2d')!
   ctx.font = '12px ' + getComputedStyle(document.body).fontFamily
   for (const kind of keys) {
-    if (quick && (kind === 'pack' || kind === 'security')) continue
+    if (quick && kind === 'security') continue
     const total = data[kind].length
     lines.push({ kind, tags: [], total })
     let remaining = 0
     for (const [index, name] of data[kind].entries()) {
-      const iconWidth = kind === 'pack' || kind === 'security' ? 0 : 18
+      const iconWidth = kind === 'security' ? 0 : 18
       const size = Math.ceil(ctx.measureText(name).width) + 14 + iconWidth
       if (size > remaining) {
         lines.push({ kind, tags: [], total })
         remaining = width
       }
-      const tag = kind === 'sdk' ? data.identities[index] : { id: name, name }
+      const tag =
+        kind === 'sdk' ? data.identities[index] : { id: kind === 'pack' ? packVendor(name) : name, name }
       lines.at(-1)!.tags.push(tag)
       remaining -= size + 5
     }
@@ -51,33 +55,77 @@ function tagLines(data: Summary | undefined, quick: boolean, width: number) {
   return lines
 }
 
-export function Results({
-  rows,
-  open,
-  addRule,
-  reanalyze,
-  mode,
-  details,
-  icons
-}: {
-  details: Details
-  icons: ReadonlyMap<string, RuleIcon>
+interface Props {
+  catalog: string
   mode: ScanMode
   rows: Row[]
   open?: (pkg: string) => void
   addRule: (name: string) => void
   reanalyze?: (pkg: string) => void
-}) {
-  const stats = useMemo(() => aggregate(rows), [rows])
+}
+
+function useFilters() {
   const [section, setSection] = useState<Section>('sdk')
   const [category, filterCategory] = useState('')
-  const quick = mode === 'quick'
-  const visible = (s: Section) => !quick || (s !== 'pack' && s !== 'security')
   const [filter, setFilter] = useState('')
   const [selected, select] = useState('')
   const [app, pick] = useState('')
   const [origin, setOrigin] = useState('')
   const [failed, errorsOnly] = useState(false)
+  return {
+    section,
+    setSection,
+    category,
+    filterCategory,
+    filter,
+    setFilter,
+    selected,
+    select,
+    app,
+    pick,
+    origin,
+    setOrigin,
+    failed,
+    errorsOnly
+  }
+}
+
+export function Results(props: Props) {
+  const filters = useFilters()
+  const dormant = useToolDormant('stats')
+  return dormant ? null : <ActiveResults {...props} filters={filters} />
+}
+
+// Derived indices and decoded SVGs belong to the view, not the scan or its cache.
+function ActiveResults({
+  rows,
+  open,
+  addRule,
+  reanalyze,
+  mode,
+  catalog,
+  filters
+}: Props & { filters: ReturnType<typeof useFilters> }) {
+  const {
+    section,
+    setSection,
+    category,
+    filterCategory,
+    filter,
+    setFilter,
+    selected,
+    select,
+    app,
+    pick,
+    origin,
+    setOrigin,
+    failed,
+    errorsOnly
+  } = filters
+  const { details, icons } = useMemo(() => scanCatalog(catalog), [catalog])
+  const stats = useMemo(() => aggregate(rows), [rows])
+  const quick = mode === 'quick'
+  const visible = (s: Section) => !quick || s !== 'security'
   const query = filter.trim().toLowerCase()
   const matches = (r: Row) => (appLabel(r) + ' ' + r.id).toLowerCase().includes(query)
   const byCategory = (g: Group) =>
@@ -107,12 +155,13 @@ export function Results({
   const focus =
     section === 'apps' ? (apps.find((a) => a.id === app) ?? apps[0]) : members.find((a) => a.id === app)
   const detail = focus?.data
+  const evidence = detail && packExamples(detail)
   const needsEvidence =
-    !quick &&
     detail &&
-    (['pack', 'security'] as const).some((kind) =>
-      detail[kind].some((name) => !detail.detectionNotes?.get(kind + ':' + name)?.length)
-    )
+    ((detail.pack.length > 0 && !detail.packConfidence) ||
+      (['pack', 'security'] as const).some((kind) =>
+        detail[kind].some((name) => !detail.detectionNotes?.get(kind + ':' + name)?.length)
+      ))
   const [width, setWidth] = useState(0)
   const lines = useMemo(() => tagLines(detail, quick, width), [detail, quick, width])
   function navigate(to: Section, name = '', failures = false) {
@@ -125,6 +174,15 @@ export function Results({
     errorsOnly(failures)
   }
   function item(a: Row) {
+    const confidence = section === 'pack' && group ? a.data?.packConfidence?.[group.id] : undefined
+    const result =
+      section === 'pack'
+        ? confidence === '较高'
+          ? '置信度较高'
+          : confidence === '疑似'
+            ? '疑似'
+            : '待复核'
+        : a.data?.sdk.length + ' SDK'
     return (
       <button
         className="stat-package"
@@ -138,7 +196,7 @@ export function Results({
           <strong>{appLabel(a)}</strong>
           {appLabel(a) !== a.id && <small>{a.id}</small>}
         </span>
-        <small>{a.error ? '失败' : a.data?.partial ? '部分结果' : a.data?.sdk.length + ' SDK'}</small>
+        <small>{a.error ? '失败' : a.data?.partial ? '部分结果' : result}</small>
         <ChevronRight size={14} />
       </button>
     )
@@ -154,12 +212,28 @@ export function Results({
         <button onClick={() => navigate('apps')}>
           已解析 <b>{stats.total}</b>
         </button>
-        <button onClick={() => navigate('sdk')}>
-          SDK <b>{stats.sdk.length}</b>
-        </button>
-        <button onClick={() => navigate('native')}>
-          原生库 <b>{stats.native.length}</b>
-        </button>
+        {section === 'pack' ? (
+          <>
+            <span>
+              疑似加固 <b>{stats.hardening.apps}</b>
+            </span>
+            <span>
+              覆盖率 <b>{stats.total ? stats.hardening.percent + '%' : '—'}</b>
+            </span>
+            <span>
+              加固厂商 <b>{stats.hardening.vendors}</b>
+            </span>
+          </>
+        ) : (
+          <>
+            <button onClick={() => navigate('sdk')}>
+              SDK <b>{stats.sdk.length}</b>
+            </button>
+            <button onClick={() => navigate('native')}>
+              原生库 <b>{stats.native.length}</b>
+            </button>
+          </>
+        )}
         <button
           disabled={!failures}
           className={failures ? 'danger' : ''}
@@ -168,17 +242,19 @@ export function Results({
           失败 {failures}
         </button>
         {!!stats.partial && (
-          <span title="部分分包或特征未完整读取，仍计入已解析应用">部分结果 {stats.partial}</span>
+          <span className="stat-warning" title="部分分包或特征未完整读取，仍计入已解析应用">
+            部分结果 {stats.partial}
+          </span>
         )}
       </div>
       <div className="stat-tabs">
-        {(Object.keys(sections) as Section[]).filter(visible).map((k) => (
+        {tabs.filter(visible).map((k) => (
           <button key={k} aria-pressed={k === section} onClick={() => navigate(k)}>
             {sections[k]}
           </button>
         ))}
       </div>
-      <div className="stat-panes">
+      <div className="stat-panes" data-section={section}>
         <section>
           <div className="stat-filters">
             {section === 'sdk' && (
@@ -209,7 +285,9 @@ export function Results({
                     ? '搜索应用名或包名'
                     : section === 'permission'
                       ? '搜索权限名、中文用途或应用'
-                      : '搜索名称、应用名或包名'
+                      : section === 'pack'
+                        ? '搜索厂商、加固规则、应用名或包名'
+                        : '搜索名称、应用名或包名'
                 }
                 value={filter}
                 onChange={(e) => {
@@ -239,7 +317,7 @@ export function Results({
                     ' 个应用 · ' +
                     bucket.percent +
                     '%'
-                  : sections[section] + ' · ' + groups.length}
+                  : (section === 'pack' ? '厂商分组' : sections[section]) + ' · ' + groups.length}
               </span>
               <span>应用数　 覆盖率</span>
             </div>
@@ -251,7 +329,17 @@ export function Results({
             count={section === 'apps' ? apps.length : groups.length}
             rowHeight={section === 'apps' ? 62 : 54}
             revealIndex={selected ? groups.findIndex((g) => g.id === selected) : -1}
-            empty={<p>{query ? '没有匹配结果' : '暂无记录'}</p>}
+            empty={
+              <p>
+                {query
+                  ? '没有匹配结果'
+                  : section === 'pack'
+                    ? stats.total
+                      ? '未发现加固特征'
+                      : '暂无已解析应用'
+                    : '暂无记录'}
+              </p>
+            }
           >
             {(index) => {
               if (section === 'apps') return item(apps[index])
@@ -315,6 +403,15 @@ export function Results({
                     {focus.data.permission.length} 项权限。点击下方标签可查看对应说明及使用名单。
                   </p>
                 )}
+                {detail && !detail.pack.length && <p>未发现加固特征</p>}
+                {!!evidence?.length && (
+                  <details className="stat-evidence" open={section === 'pack'}>
+                    <summary>加固证据 · {detail?.pack.length} 条规则</summary>
+                    {evidence.map((note) => (
+                      <p key={note}>{note}</p>
+                    ))}
+                  </details>
+                )}
                 {focus.error && <p className="danger">{focus.error}</p>}
                 {focus.data?.partial && <p className="danger">仅部分分包或特征可用</p>}
                 <div className="stat-actions">
@@ -334,7 +431,9 @@ export function Results({
                     重新分析此应用
                   </button>
                 </div>
-                {needsEvidence && <p className="stat-warning">此应用的缓存缺少命中示例，可重新分析补齐。</p>}
+                {needsEvidence && (
+                  <p className="stat-warning">缓存中的证据或置信度不完整，可重新分析补齐。</p>
+                )}
               </>
             }
           >
@@ -347,11 +446,14 @@ export function Results({
                   </b>
                 )
               return (
-                <div className="stat-tag-line" key={kind + ':' + tags[0].id}>
+                <div
+                  className="stat-tag-line"
+                  key={kind + ':' + (kind === 'pack' ? tags[0].name : tags[0].id)}
+                >
                   {tags.map(({ name, id, category }) => (
                     <button
                       className="stat-tag"
-                      key={id}
+                      key={kind === 'pack' ? name : id}
                       title={category ? name + ' · ' + category : name}
                       onClick={() => {
                         navigate(kind, id)
@@ -419,13 +521,22 @@ export function Results({
         )}
         {!focus && !group && (
           <section className="stat-detail">
-            <p>在左侧选择一项查看详情</p>
+            <p>
+              {section === 'pack' && !query && stats.total
+                ? quick
+                  ? '快速扫描只检查原生库路径。可切换到完整扫描，检查其他文件和 DEX 字符串。'
+                  : '未命中现有规则，仍可能使用了其他加固方案。'
+                : '在左侧选择一项查看详情'}
+            </p>
           </section>
         )}
       </div>
       <footer>
-        {quick ? '快速扫描未检测 DEX、加固和安全特征。' : '完整扫描包含 DEX、加固和安全特征。'}
-        覆盖率按已解析的 {stats.total} 个应用去重计算。静态命中不代表实际调用。
+        {quick
+          ? '快速扫描仅按原生库路径识别加固，未检查 DEX 和安全特征。'
+          : '完整扫描包含 DEX、加固和安全特征。'}
+        覆盖率按已解析的 {stats.total} 个应用去重计算。
+        {section === 'pack' ? '未命中不代表未加固。' : '静态命中不代表实际调用。'}
       </footer>
     </>
   )

@@ -2,7 +2,6 @@ import { EditorState, type ChangeSpec } from '@codemirror/state'
 import { EditorView, keymap, placeholder } from '@codemirror/view'
 import {
   defaultKeymap,
-  history,
   historyKeymap,
   isolateHistory,
   redo,
@@ -15,6 +14,7 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { syntaxHighlighting, HighlightStyle, syntaxTree } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import type Vditor from 'vditor'
+import { editorHistory } from '../editorHistory'
 import { sourceEndings, sourceText } from '../json-ui/lineEndings'
 import { separateBlocks } from './paste'
 
@@ -100,7 +100,14 @@ export class SourceEditor {
     const range = source.scrollHeight - source.clientHeight
     if (range > 0) target.scrollTop = (source.scrollTop / range) * (target.scrollHeight - target.clientHeight)
   }
+  private dormant = false
+  setDormant(value: boolean) {
+    if (this.dormant === value) return
+    this.dormant = value
+    this.preview(value ? '' : this.view.state.doc.toString())
+  }
   private preview(text: string) {
+    if (this.dormant) text = ''
     const { state } = this.view
     // renderPreview() uses the hidden split pane as its plain text input.
     this.editor.vditor.sv!.element.textContent = text
@@ -120,7 +127,11 @@ export class SourceEditor {
   }
   load(text: string, active: boolean, saved?: EditorState) {
     this.view.dom.hidden = !active
-    if (!active) return
+    if (!active) {
+      // The owning tab has saved its EditorState. Do not pin it in the hidden view.
+      this.view.setState(EditorState.create())
+      return
+    }
     this.view.setState(saved ?? this.createState(text))
     this.preview(this.view.state.doc.toString())
     this.view.focus()
@@ -140,7 +151,7 @@ export class SourceEditor {
         syntaxHighlighting(colors),
         EditorView.editorAttributes.of({ class: 'md-source' }),
         EditorView.lineWrapping,
-        history(),
+        editorHistory,
         sourceEndings(text),
         keymap.of([...commands, ...historyKeymap, indentWithTab, ...defaultKeymap]),
         EditorView.contentAttributes.of({ 'aria-label': 'Markdown 源码', spellcheck: 'false' }),

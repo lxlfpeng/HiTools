@@ -1,3 +1,4 @@
+import { StorageSettings } from './components/StorageSettings'
 import { AppUpdates, UpdateSettings } from './components/AppUpdates'
 import { toggleSession } from './features/json-ui/session'
 import './styles/widgets.scss'
@@ -234,6 +235,7 @@ function Dialogs() {
               }}
             />
           </div>
+          <StorageSettings />
           <UpdateSettings />
         </>
       ) : (

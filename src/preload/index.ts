@@ -15,6 +15,11 @@ window.addEventListener('message', (e) => {
 })
 let importVersion = 0
 const desktop: Desktop = {
+  storage: {
+    inspect: () => ipcRenderer.invoke('storage:inspect'),
+    clearRuntime: () => ipcRenderer.invoke('storage:runtime'),
+    downloads: () => ipcRenderer.invoke('storage:downloads')
+  },
   updates: {
     run: (action) => ipcRenderer.invoke('updates:run', action),
     listen(receive) {
@@ -59,6 +64,7 @@ const desktop: Desktop = {
     open: (id) => ipcRenderer.invoke('md:open', id),
     save: (id, name, text, images, as) => ipcRenderer.invoke('md:save', id, name, text, images, as),
     image: (id, path) => ipcRenderer.invoke('md:image', id, path),
+    collapse: (id) => ipcRenderer.send('md:collapse', id),
     release: (id) => ipcRenderer.send('md:release', id),
     discard: (name) => ipcRenderer.sendSync('md:discard', name)
   },

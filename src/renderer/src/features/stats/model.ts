@@ -2,11 +2,12 @@ import type { AdbResults } from '../../../../shared/adb.ts'
 import type { ApkInfo } from '../../../../../vendor/libchecker/apk.js'
 import type { Analysis } from '../apk/analyze.ts'
 import { antiTypes, packTypes, type RuleSnapshot } from '../../../../shared/apk.ts'
+import { nonHardening, packVendor, quickRules } from './hardening.ts'
 
 export const dimensions = {
   sdk: 'SDK 统计',
   native: 'Native 库',
-  pack: '加固检测',
+  pack: '加固分析',
   security: '安全特征',
   permission: '权限',
   unknown: '未识别库'
@@ -35,11 +36,30 @@ export function summarize(r: Analysis) {
   const detectionNotes = new Map<string, string[]>()
   function note(key: string, value: string) {
     const notes = detectionNotes.get(key) ?? []
-    if (notes.length < 3 && !notes.includes(value)) notes.push(value.slice(0, 300))
+    const example = value.slice(0, 300)
+    if (notes.length < 3 && !notes.includes(example)) notes.push(example)
     detectionNotes.set(key, notes)
   }
-  for (const hit of r.inspection.packHits)
-    note('pack:' + hit.label, [hit.source, packTypes[hit.kind], hit.pattern].join(' · '))
+  const pack = r.packGroups.filter((g) => !nonHardening.has(g.label))
+  const confidence = new Map<string, string>()
+  for (const group of pack) {
+    const vendor = packVendor(group.label)
+    // Take the strongest individual product match. Shared files across products
+    // of a vendor must not raise confidence by themselves.
+    if (!confidence.has(vendor) || group.confidence === '较高') confidence.set(vendor, group.confidence)
+    const key = 'pack:' + group.label
+    const prefix = [group.source, group.confidence === '较高' ? '置信度较高' : '疑似']
+    // Prefer independent files before showing duplicate ABI copies of a library.
+    for (const e of group.evidence) {
+      const pattern = e.patterns[0]
+      const path = e.paths[0]
+      const finding = path === pattern ? path : pattern + ' · ' + path
+      note(key, [...prefix, packTypes[e.kinds[0]], finding].join(' · '))
+    }
+    for (const e of group.evidence) {
+      for (const path of e.paths.slice(1)) note(key, [...prefix, path].join(' · '))
+    }
+  }
   for (const hit of r.inspection.antiHits)
     note('security:' + antiTypes[hit.category], [hit.source, hit.description, hit.path].join(' · '))
   return {
@@ -52,7 +72,8 @@ export function summarize(r: Analysis) {
     sdk: r.sdks.map((s) => s.name),
     identities: r.sdks.map(({ id, name, aliases, category }) => ({ id, name, aliases, category })),
     native: unique(r.libraries.map((l) => l.name)),
-    pack: unique(r.packGroups.map((g) => g.label)),
+    packConfidence: Object.fromEntries(confidence),
+    pack: unique(pack.map((g) => g.label)),
     security: unique(r.inspection.antiHits.map((h) => antiTypes[h.category])),
     permission: unique(r.permissions),
     unknown: unique(r.libraries.filter((l) => !l.sdkName).map((l) => l.name))
@@ -84,17 +105,24 @@ export function aggregate(rows: Row[]) {
   const scanned = pickApps(rows, 'all', []).filter((a) => a.data)
   const total = scanned.length
   const result = {} as Record<Dimension, Group[]>
-  const coverage = (n: number) => Math.round((1000 * n) / total) / 10
+  const coverage = (n: number) => (total ? Math.round((1000 * n) / total) / 10 : 0)
   for (const key of keys) {
     const groups = new Map<string, Group>()
     for (const a of scanned) {
-      const values = key === 'sdk' ? a.data!.identities : a.data![key].map((name) => ({ id: name, name }))
+      const values =
+        key === 'sdk'
+          ? a.data!.identities
+          : a.data![key].map((name) => ({ id: key === 'pack' ? packVendor(name) : name, name }))
       for (const value of values) {
         let group = groups.get(value.id)
         if (!group) {
-          group = { ...value, apps: [], percent: 0 }
+          group =
+            key === 'pack'
+              ? { id: value.id, name: value.id, aliases: [], apps: [], percent: 0 }
+              : { ...value, apps: [], percent: 0 }
           groups.set(value.id, group)
         }
+        if (key === 'pack' && !group.aliases!.includes(value.name)) group.aliases!.push(value.name)
         if (group.apps.at(-1) !== a) group.apps.push(a)
       }
     }
@@ -114,7 +142,13 @@ export function aggregate(rows: Row[]) {
   const categories = [...buckets]
     .map(([name, b]) => ({ name, apps: [...b.apps], sdks: b.sdks, percent: coverage(b.apps.size) }))
     .sort((a, b) => b.apps.length - a.apps.length || byName.compare(a.name, b.name))
-  return { ...result, categories, total, partial: scanned.filter((a) => a.data?.partial).length }
+  const apps = scanned.filter((a) => a.data!.pack.length).length
+  const hardening = {
+    apps,
+    percent: coverage(apps),
+    vendors: result.pack.filter((g) => g.name !== '未知厂商').length
+  }
+  return { ...result, hardening, categories, total, partial: scanned.filter((a) => a.data?.partial).length }
 }
 
 // Retain the parser inputs for SDK matching, including nativeValidation, but
@@ -156,11 +190,16 @@ async function digest(value: unknown) {
 // Bump on changes to identity, taxonomy or summary layout. Old full-scan
 // records retain the input needed to upgrade locally without another pull.
 const summaryVersion = 4
-const quickSignature = 'quick-v1'
+export const quickSignature = 'quick-v1'
 export async function fingerprints(rules: RuleSnapshot, mode: ScanMode = 'full') {
   const { catalog, pack, anti, custom } = rules
   const [sdk, inspection] = await Promise.all([
-    digest([summaryVersion, catalog, custom.filter((r) => r.type < 10)]),
+    digest([
+      summaryVersion,
+      catalog,
+      custom.filter((r) => r.type < 10),
+      ...(mode === 'quick' ? [quickRules(rules)] : [])
+    ]),
     mode === 'quick' ? quickSignature : digest([pack, anti, custom.filter((r) => r.type >= 10)])
   ])
   return { sdk, inspection }
@@ -190,10 +229,11 @@ export function reuse(record: RecordData | undefined, revision: string, current:
     (data.detectionNotes !== undefined && !(data.detectionNotes instanceof Map))
   )
     return 'read'
-  // Only SDK-derived fields can be reconstructed from the retained manifest
-  // and native library list. A lost Map must never reach the result renderer.
+  // Quick scans can rebuild both SDK and packing results from the retained
+  // manifest and library paths. Full scans must preserve original DEX findings.
   if (
     record.sdk !== current.sdk ||
+    data.pack.some((name) => nonHardening.has(name)) ||
     !strings(data.sdk) ||
     !strings(data.unknown) ||
     !Array.isArray(data.identities) ||
@@ -219,7 +259,7 @@ export function renderStats(
   rows: Row[],
   context?: { mode?: ScanMode; [field: string]: unknown }
 ) {
-  const { total, partial, categories, ...groups } = aggregate(rows)
+  const { total, partial, categories, hardening, ...groups } = aggregate(rows)
   if (format === 'json')
     return JSON.stringify(
       {
@@ -228,7 +268,8 @@ export function renderStats(
         total,
         partial,
         categories,
-        skipped: context?.mode === 'quick' ? ['pack', 'security'] : [],
+        hardening,
+        skipped: context?.mode === 'quick' ? ['security'] : [],
         apps: rows.map(({ id, system, label, version, data, error }) => ({
           id,
           system,

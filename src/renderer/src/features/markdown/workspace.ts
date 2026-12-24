@@ -4,6 +4,17 @@ import { attachments, smartPaste } from './paste'
 import { SourceEditor } from './source'
 import { modes, showOutline, switchMode, type Mode } from './editor'
 
+// Vditor 3.11 has a fixed 50-patch history and no public depth option.
+// Only drop the oldest patches of a large document, keeping a baseline and undo.
+function limitRichHistory(editor: Vditor, length: number) {
+  if (length < 256 * 1024) return
+  const mode = editor.getCurrentMode()
+  const undo = editor.vditor.undo as Partial<Record<Mode, { undoStack?: unknown[] }>> | undefined
+  const stack = undo?.[mode]?.undoStack
+  const limit = Math.max(2, Math.floor((8 * 1024 * 1024) / length))
+  if (Array.isArray(stack) && stack.length > limit) stack.splice(0, stack.length - limit)
+}
+
 const api = window.desktop.markdown
 class DocumentTab {
   sourceState?: import('@codemirror/state').EditorState
@@ -59,6 +70,7 @@ export class Workspace {
     if (!editor || this.switching) return
     if (editor.getCurrentMode() === 'sv') return
     const value = editor.getValue()
+    limitRichHistory(editor, Math.max(this.rendered.length, value.length))
     if (editor.getCurrentMode() !== this.mode) {
       this.mode = editor.getCurrentMode()
       this.rendered = value
@@ -95,7 +107,10 @@ export class Workspace {
   }
   private load() {
     this.source!.load(this.current.text, this.mode === 'sv', this.current.sourceState)
-    if (this.mode !== 'sv') {
+    if (this.mode === 'sv') {
+      this.current.sourceState = undefined
+      this.rendered = ''
+    } else {
       const editor = this.editor!
       editor.setValue(this.current.text, true)
       this.rendered = editor.getValue()

@@ -3,6 +3,7 @@ import { installCompression } from './compression/ipc'
 import { installHttp } from './httpIpc'
 import { installMarkdown } from './markdown'
 import { installAdb } from './adb'
+import { installStorage } from './storageIpc'
 import { installSessions } from './sessions'
 import { installApkCenter } from './apkCenter'
 import { installHashes } from './hashes'
@@ -161,13 +162,23 @@ else {
     const saving = installDocuments(() => main)
     const savingMarkdown = installMarkdown(() => main)
     const savingImages = installCompression(() => main, profile)
-    installSessions(profile, () => main, () => saving() || savingMarkdown() || savingImages())
+    installSessions(
+      profile,
+      () => main,
+      () => saving() || savingMarkdown() || savingImages()
+    )
+    installStorage(() => main, profile)
     installHashes(() => main, profile)
     installApkCenter(() => main, profile)
     installHttp(() => main)
     const initial = loadSettings()
     const { deviceBusy, setAppearance } = installAdb(() => main, initial)
-    installAppUpdates(() => main, profile, () => loadSettings().autoCheckUpdates, deviceBusy)
+    installAppUpdates(
+      () => main,
+      profile,
+      () => loadSettings().autoCheckUpdates,
+      deviceBusy
+    )
     const command = (label: string, accelerator: string, id: string) => ({
       label,
       accelerator,
@@ -197,7 +208,10 @@ else {
       {
         label: '工具',
         submenu: [
-          { label: 'Markdown 管理器', click: () => main?.webContents.send('document:command', 'tool:markdown') },
+          {
+            label: 'Markdown 管理器',
+            click: () => main?.webContents.send('document:command', 'tool:markdown')
+          },
           command('切换布局', 'Ctrl+L', 'layout'),
           command('新建标签', 'Ctrl+N', 'new'),
           { type: 'separator' },

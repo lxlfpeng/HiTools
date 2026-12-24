@@ -124,3 +124,69 @@ test('save as resolves ./assets in inline and reference links only within the ap
   for (const name of [a, b]) assert.equal(await readFile(join(copy, name), 'utf8'), name)
   assert.equal(await readFile(join(copy, 'copy.md'), 'utf8'), text)
 })
+
+test('folder changes release old paths while open tabs keep their save target', async () => {
+  const first = await mkdtemp(join(dir, 'first-'))
+  const second = await mkdtemp(join(dir, 'second-'))
+  await writeFile(join(first, 'keep.md'), 'initial')
+  await writeFile(join(first, 'gone.md'), 'other')
+  await app.evaluate(
+    ({ dialog }, folders) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folders.shift()] })
+    },
+    [first, second]
+  )
+  const result = await page.evaluate(async () => {
+    const api = window.desktop.markdown
+    const root = await api.chooseFolder()
+    const items = await api.list(root.id)
+    const open = await api.open(items.find((item) => item.name === 'keep.md').id)
+    const unused = items.find((item) => item.name === 'gone.md')
+    await api.chooseFolder()
+    await api.save(open.id, open.name, 'changed', [], false)
+    api.release(open.id)
+    const expired = (id) =>
+      api.open(id).then(
+        () => false,
+        () => true
+      )
+    return [
+      await expired(open.id),
+      await expired(unused.id),
+      await api.list(root.id).then(
+        () => false,
+        () => true
+      )
+    ]
+  })
+  assert.equal(await readFile(join(first, 'keep.md'), 'utf8'), 'changed')
+  assert.deepEqual(result, [true, true, true])
+})
+
+test('collapsing a subtree or refreshing removed entries only releases inactive paths', async () => {
+  const folder = await mkdtemp(join(dir, 'tree-'))
+  await mkdir(join(folder, 'nested'))
+  await writeFile(join(folder, 'nested', 'child.md'), 'child')
+  await writeFile(join(folder, 'removed.md'), 'old')
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+  }, folder)
+  const { root, child, removed } = await page.evaluate(async () => {
+    const api = window.desktop.markdown
+    const root = (await api.chooseFolder()).id
+    const [branch, removed] = await api.list(root)
+    const [child] = await api.list(branch.id)
+    api.collapse(branch.id)
+    return { root, child: child.id, removed: removed.id }
+  })
+  await assert.rejects(
+    page.evaluate((id) => window.desktop.markdown.open(id), child),
+    /请重新打开/
+  )
+  await rm(join(folder, 'removed.md'))
+  await page.evaluate((id) => window.desktop.markdown.list(id), root)
+  await assert.rejects(
+    page.evaluate((id) => window.desktop.markdown.open(id), removed),
+    /请重新打开/
+  )
+})

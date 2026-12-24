@@ -1,7 +1,8 @@
 import { sdkSummaries } from './summaries.ts'
 import { projectUrl } from '../../../../shared/apk.ts'
 import { permissionInfo } from './permissions.ts'
-import type { Dimension, Group } from './model.ts'
+import type { Dimension, Group, Summary } from './model.ts'
+import { packDescription, packVendor } from './hardening.ts'
 
 interface Locale {
   team?: string
@@ -23,35 +24,43 @@ const security: Record<string, string> = {
   反调试: '应用代码包含调试器或调试状态相关的字符串，可能用于检查运行时调试环境。',
   '代理与 VPN': '应用代码包含代理或 VPN 相关字符串，可能用于检查网络环境。'
 }
+export function packExamples(data: Summary, vendor?: string) {
+  return data.pack
+    .filter((label) => !vendor || packVendor(label) === vendor)
+    .flatMap((label) => (data.detectionNotes?.get('pack:' + label) ?? []).map((note) => label + ' · ' + note))
+}
 function detection(kind: 'pack' | 'security', group: Group): Explanation {
   const examples = new Set<string>()
-  const key = kind + ':' + group.name
-  const missing = group.apps.filter((app) => !app.data?.detectionNotes?.get(key)?.length).length
+  let missing = 0
   for (const app of group.apps) {
-    for (const note of app.data?.detectionNotes?.get(key) ?? []) {
-      examples.add(note)
+    const notes =
+      kind === 'pack' && app.data
+        ? packExamples(app.data, group.id)
+        : app.data?.detectionNotes?.get('security:' + group.name)
+    if (!notes?.length || (kind === 'pack' && !app.data?.packConfidence)) missing++
+    for (const note of notes ?? []) {
       if (examples.size === 3) break
+      examples.add(note)
     }
-    if (examples.size === 3) break
   }
-  const source = [...examples].some((s) => s.startsWith('ApkCheckPack'))
-  const vendor =
-    source &&
-    /^(腾讯|阿里|360|百度|网易|爱加密|梆梆安全|OPPO|中国移动|顶像科技|深盾安全|瑞星|娜迦|几维安全|启明星辰|通付盾|网秦|海云安|盛大)/.exec(
-      group.name
-    )?.[0]
   const text =
     kind === 'security'
       ? (security[group.name] ?? '应用代码包含相关环境特征。') + ' 静态命中无法确认应用实际执行了检测。'
-      : group.name === 'XAPK内嵌'
-        ? '安装包中发现 XAPK 相关文件。这是打包格式特征，不能据此判定使用了加固。'
-        : '安装包中的文件或 DEX 字符串与「' +
-          group.name +
-          '」规则匹配。加固通常用于保护应用代码，降低被提取或篡改的风险。可在 APK 详情中核对具体文件和置信度。'
+      : packDescription(group.name) + ' 单条特征可能误报，点击应用可核对证据。'
   return {
-    meta: kind === 'security' ? '安全特征 · DEX 字符串' : ['加固检测', vendor].filter(Boolean).join(' · '),
+    meta:
+      kind === 'security'
+        ? '安全特征 · DEX 字符串'
+        : '命中规则 · ' +
+          [
+            ...new Set(
+              group.apps.flatMap(
+                (app) => app.data?.pack.filter((label) => packVendor(label) === group.id) ?? []
+              )
+            )
+          ].join('、'),
     text:
-      (missing ? missing + ' 个应用缺少命中示例，请在应用详情中点击「重新分析此应用」。\n' : '') +
+      (missing ? missing + ' 个应用的证据不完整，请在应用详情中点击「重新分析此应用」。\n' : '') +
       text +
       (examples.size ? '\n命中示例\n' + [...examples].join('\n') : '')
   }

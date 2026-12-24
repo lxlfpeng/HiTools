@@ -6,14 +6,16 @@ import { FlatDialog, alertUser } from '../components/FlatDialog'
 import { Plus, X } from 'lucide-react'
 import { isolateHistory } from '@codemirror/commands'
 import type { EditorView } from '@codemirror/view'
+import { useDormant } from './useDormant'
 import { useApp } from '../store'
 import type { JsonNode, Operation } from './formatJson'
 import { createEditor, jsonEditorState } from './json-ui/editor'
 import { replaceEndings, sourceText } from './json-ui/lineEndings'
-import { Preview } from './json-ui/Preview'
+import { Preview, usePreviewSearch, type PreviewHandle } from './json-ui/Preview'
 import { Menu, Split, Toolbar, type Popup } from '../components/widgets'
 import './json-ui/json.scss'
 
+const emptyText = () => ''
 let nextId = 1
 function makeTab(name = '', text = '', created = new Date()) {
   return {
@@ -68,7 +70,14 @@ function Document({ tab, active, show }: { tab: Tab; active: boolean; show: (p: 
   const [busy, setBusy] = useState(false)
   const [layout, setLayout] = useState<'initial' | 'vertical' | 'horizontal'>('initial')
   const vertical = layout === 'vertical'
-  const [root, setRoot] = useState<JsonNode | null>(null)
+  const dormant = useDormant(active, !active && !tab.opening)
+  const search = usePreviewSearch()
+  const preview = useRef<PreviewHandle | null>(null)
+  const hasTree = useRef(false)
+  function setRoot(root: JsonNode | null) {
+    hasTree.current = !!root
+    preview.current?.setRoot(root)
+  }
   const [revision, change] = useState(tab.revision)
   const [error, setError] = useState('')
   function cancel() {
@@ -114,9 +123,11 @@ function Document({ tab, active, show }: { tab: Tab; active: boolean; show: (p: 
         if (operation !== 'preview') setError(data.error)
         return
       }
-      writing.current = true
-      replace(data.text)
-      writing.current = false
+      if (operation !== 'preview') {
+        writing.current = true
+        replace(data.text)
+        writing.current = false
+      }
       setRoot(data.root)
     }
     worker.onerror = (e) => {
@@ -144,7 +155,8 @@ function Document({ tab, active, show }: { tab: Tab; active: boolean; show: (p: 
     view.current = editor
     // Materialize line endings only for consumers such as save, session and transform.
     tab.readText = () => sourceText(editor.state)
-    if (initial && !tab.opening) run('preview')
+    hasTree.current = !!initial && !tab.opening
+
     function measure() {
       if (document.visibilityState === 'visible') editor.requestMeasure()
     }
@@ -153,9 +165,15 @@ function Document({ tab, active, show }: { tab: Tab; active: boolean; show: (p: 
       document.removeEventListener('visibilitychange', measure)
       cancel()
       view.current = null
+      // The tab can outlive its React document (history, menus, async saves).
+      tab.readText = emptyText
       editor.destroy()
     }
   }, [tab])
+  // A dormant preview owns neither the parsed tree nor a search worker.
+  useEffect(() => {
+    if (!dormant && hasTree.current && !tab.busy) run('preview')
+  }, [dormant, tab])
   const request = tab.opening
   useLayoutEffect(() => {
     if (!request) return
@@ -275,7 +293,11 @@ function Document({ tab, active, show }: { tab: Tab; active: boolean; show: (p: 
             <div ref={host} className="json-code" onContextMenu={context} />
           </div>
         }
-        second={<Preview view={view} root={root} revision={revision} show={show} />}
+        second={
+          dormant ? null : (
+            <Preview ref={preview} view={view} search={search} revision={revision} show={show} />
+          )
+        }
       />
       {busy && (
         <div className="parse-progress">
@@ -290,6 +312,21 @@ function Document({ tab, active, show }: { tab: Tab; active: boolean; show: (p: 
       )}
     </div>
   )
+}
+
+// Keep the timer and window listener outside the closure that owns the initial tabs.
+function useTabClock(visible: boolean) {
+  const [, tick] = useState(0)
+  useEffect(() => {
+    if (!visible) return
+    const refresh = () => tick((n) => n + 1)
+    const timer = setInterval(refresh, 60000)
+    window.addEventListener('focus', refresh)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [visible])
 }
 
 export default function Json() {
@@ -320,17 +357,7 @@ export default function Json() {
   const [rename, setRename] = useState<Tab>()
   const input = useRef<HTMLInputElement>(null)
   const strip = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    function refresh() {
-      updateTabs((state) => ({ ...state }))
-    }
-    const timer = setInterval(refresh, 60000)
-    window.addEventListener('focus', refresh)
-    return () => {
-      clearInterval(timer)
-      window.removeEventListener('focus', refresh)
-    }
-  }, [])
+  useTabClock(visible)
   function add(tab = makeTab()) {
     updateTabs((state) => ({ tabs: [...state.tabs, tab], selected: tab.id }))
   }

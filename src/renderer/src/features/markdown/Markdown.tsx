@@ -10,6 +10,7 @@ import {
   FilesIcon,
   X
 } from 'lucide-react'
+import { useDormant } from '../useDormant'
 import { useCommand } from '../shared'
 import { useApp } from '../../store'
 import { Files } from './Files'
@@ -27,7 +28,12 @@ export default function Markdown() {
   const active = useApp((s) => s.routes[s.cursor] === 'markdown')
   const tab = model.current
   const ready = !!model.editor
+  const dormant = useDormant(active)
   useCommand('markdown', model.command)
+  useEffect(() => {
+    if (!ready || model.mode !== 'sv') return
+    model.source?.setDormant(dormant)
+  }, [dormant, ready, model, model.mode])
   useEffect(() => {
     const root = host.current!
     let stopTheme: (() => void) | undefined

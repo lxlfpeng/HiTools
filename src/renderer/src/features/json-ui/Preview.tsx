@@ -1,7 +1,7 @@
 import { clipboardText, copyText } from './clipboard'
 import { NodeTable, singleLine } from './NodeTable'
 import { rowHeight, rowIndex, useTreeRows } from './treeRows'
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type RefObject } from 'react'
 import { ChevronDown, ChevronRight, X } from 'lucide-react'
 import { SearchIcon, useSearchToolbar } from './SearchToolbar'
 import type { EditorView } from '@codemirror/view'
@@ -45,13 +45,24 @@ function single(node: JsonNode): TreeSelection {
   return { nodes: new Set([node]), anchor: node, lead: node }
 }
 
+export function usePreviewSearch() {
+  const [query, setQuery] = useState('')
+  const [sensitive, setCase] = useState(false)
+  const [scope, setScope] = useState<Scope>('全部')
+  return { query, setQuery, sensitive, setCase, scope, setScope }
+}
+
+export type PreviewHandle = { setRoot: (root: JsonNode | null) => void }
 interface Props {
   view: RefObject<EditorView | null>
-  root: JsonNode | null
+  ref: RefObject<PreviewHandle | null>
+  search: ReturnType<typeof usePreviewSearch>
   revision: number
   show: (p: Popup) => void
 }
-export function Preview({ view, root, revision, show }: Props) {
+export function Preview({ view, ref, revision, search, show }: Props) {
+  const [root, setRoot] = useState<JsonNode | null>(null)
+  useImperativeHandle(ref, () => ({ setRoot }), [])
   const tree = useRef<HTMLDivElement>(null)
   const { open, rows, rebuild } = useTreeRows(root ?? empty)
   const [selection, setSelection] = useState<TreeSelection>()
@@ -79,9 +90,7 @@ export function Preview({ view, root, revision, show }: Props) {
       setSelection(nodes.size ? { nodes, anchor: node, lead: node } : undefined)
     } else if (selection?.nodes.size !== 1 || !selection.nodes.has(node)) setSelection(single(node))
   }
-  const [query, setQuery] = useState('')
-  const [sensitive, setCase] = useState(false)
-  const [scope, setScope] = useState<Scope>('全部')
+  const { query, setQuery, sensitive, setCase, scope, setScope } = search
   // Navigating to the same result must reveal it again after a manual collapse.
   const [navigation, navigate] = useState({ index: 0 })
   const { index } = navigation

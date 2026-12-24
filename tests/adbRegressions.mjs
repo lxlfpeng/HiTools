@@ -6024,6 +6024,13 @@ test('ADB APK list view refuses a stale session and displays a retryable transfe
   )
 })
 
+const saveRules = (rules) =>
+  page.evaluate(async (rules) => {
+    const api = window.desktop.manageApkRules
+    const { center } = await api({ op: 'list' })
+    return (await api({ op: 'save', rules, customId: center.customId })).error
+  }, rules)
+
 test('device statistics isolates failures, reuses unchanged splits and links to APK details', async () => {
   await installedFixture()
   await nav('应用统计')
@@ -6033,8 +6040,9 @@ test('device statistics isolates failures, reuses unchanged splits and links to 
   await click('开始扫描')
   await stats.getByText('扫描完成', { exact: true }).waitFor({ timeout: 14000 })
   await stats.getByText('失败 1', { exact: true }).waitFor()
-  await click('加固检测')
+  await click('加固分析')
   await click('apktoolplus 1 100%')
+  assert.match(await stats.locator('.stat-detail .stat-summary').innerText(), /jiagu_data/)
   await stats.getByText('dev.a', { exact: true }).click()
   await click('查看 APK 详情')
   await page
@@ -6050,6 +6058,12 @@ test('device statistics isolates failures, reuses unchanged splits and links to 
     (await read('commands')).split('\n').filter((l) => l.includes('pull ') && l.includes('base.apk')).length,
     1
   )
+  await click('清空结果')
+  await stats.getByRole('button', { name: '开始扫描' }).waitFor()
+  assert.equal(await stats.locator('.stat-columns').count(), 0)
+  await click('开始扫描')
+  await stats.getByText('扫描完成', { exact: true }).waitFor()
+  await stats.getByText('缓存 1', { exact: true }).waitFor()
   await click('清除缓存')
   await dialog().getByText('确定', { exact: true }).click()
   await stats.getByRole('button', { name: '开始扫描' }).waitFor()
@@ -6076,12 +6090,6 @@ test('device statistics counts a shared SDK once per app, rematches local rules 
   await click('Mars 2 100%')
   assert.deepEqual(await root.locator('.stat-package strong').allTextContents(), ['Second'])
   await search.fill('')
-  const saveRules = (rules) =>
-    page.evaluate(async (rules) => {
-      const api = window.desktop.manageApkRules
-      const { center } = await api({ op: 'list' })
-      return (await api({ op: 'save', rules, customId: center.customId })).error
-    }, rules)
   try {
     assert.equal(await saveRules([{ type: 0, name: 'libhitoolsdemo.so', label: 'Demo SDK' }]), undefined)
     await write('commands')
@@ -6249,7 +6257,12 @@ test('device statistics quick scan batches manifest and split libraries without 
       {
         id: 'dev.a',
         manifest,
-        libraries: ['lib/x86/libmmkv.so', 'lib/arm64-v8a/libmmkv.so', 'lib/x86/libFirebaseCppMessaging.so']
+        libraries: [
+          'lib/x86/libmmkv.so',
+          'lib/arm64-v8a/libmmkv.so',
+          'lib/x86/libFirebaseCppMessaging.so',
+          'lib/x86/libjiagu.so'
+        ]
       },
       { id: 'dev.b', manifest: b.toString('base64'), libraries: ['lib/x86/libmmkv.so'] }
     ]
@@ -6267,7 +6280,21 @@ test('device statistics quick scan batches manifest and split libraries without 
     assert.doesNotMatch(await read('commands'), /^pull /m)
     assert.equal((await read('commands')).split('query 0 @features').length, 2)
     await click('MMKV 2 100%')
-    assert.equal(await stats.getByText('加固检测', { exact: true }).count(), 0)
+    await click('加固分析')
+    assert.equal(await stats.getByText('安全特征', { exact: true }).count(), 0)
+    assert.match(await stats.locator('.stat-counts').innerText(), /疑似加固\s*1.*覆盖率\s*50%/s)
+    await click('360加固 1 50%')
+    assert.match(await stats.locator('.stat-package').first().innerText(), /疑似/)
+    if (process.env.HITOOLS_PACK_SCREENSHOT)
+      await page.screenshot({ path: process.env.HITOOLS_PACK_SCREENSHOT, scale: 'css' })
+    await stats.locator('.stat-package').first().click()
+    assert.match(await stats.locator('.stat-tags').innerText(), /疑似.*lib\/x86\/libjiagu.so/)
+    await click('360加固')
+    assert.match(await stats.locator('.stat-detail:visible').innerText(), /当前说明仅对应 First/)
+    await click('应用列表')
+    await stats.locator('.stat-list .stat-package').filter({ hasText: 'dev.b' }).click()
+    assert.match(await stats.locator('.stat-tags').innerText(), /未发现加固特征/)
+    await click('SDK 统计')
     await stats.getByLabel('SDK 分类').selectOption('推送')
     assert.equal(await stats.locator('.stat-group').count(), 1)
     await stats
@@ -6282,6 +6309,17 @@ test('device statistics quick scan batches manifest and split libraries without 
     await finish()
     await stats.getByText('缓存 2', { exact: true }).waitFor()
     assert.doesNotMatch(await read('commands'), /@features|^pull /m)
+    assert.equal(await saveRules([{ type: 11, name: 'libmmkv.so', label: '示例加固' }]), undefined)
+    try {
+      await click('增量扫描')
+      await finish()
+      await stats.getByText('重匹配 2', { exact: true }).waitFor()
+      await click('加固分析')
+      await click('示例加固 2 100%')
+      assert.doesNotMatch(await read('commands'), /@features|^pull /m)
+    } finally {
+      await saveRules([])
+    }
     await stats.getByLabel('扫描模式', { exact: true }).selectOption('full')
     await click('开始扫描')
     await finish()
@@ -6607,7 +6645,7 @@ test('device statistics repairs legacy detection evidence for only the selected 
   })
   await click('增量扫描')
   await finish()
-  await click('加固检测')
+  await click('加固分析')
   const header = root.locator('.stat-detail:visible .stat-summary')
   assert.match(await header.innerText(), /重新分析/)
   await root.locator('.stat-detail:visible .stat-package').first().click()
@@ -6628,7 +6666,7 @@ test('device statistics repairs legacy detection evidence for only the selected 
   await click('增量扫描')
   await finish()
   await root.getByText('缓存 2', { exact: true }).waitFor()
-  await click('加固检测')
+  await click('加固分析')
   assert.match(await header.innerText(), /jiagu_data/)
 })
 

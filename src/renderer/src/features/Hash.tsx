@@ -1,3 +1,4 @@
+import { useApp } from '../store'
 import { useState, useEffect, useRef } from 'react'
 import { previewLimit, type Digests } from '../../../shared/hash'
 import { HashHistory } from './hash/HashHistory'
@@ -6,6 +7,12 @@ import { Tabs, paste, useCommand } from './shared'
 
 export default function Hash() {
   const [mode, setMode] = useState(0)
+  const historyRequested = useApp((s) => s.historyTarget === 'hash')
+  useEffect(() => {
+    if (!historyRequested) return
+    useApp.setState({ historyTarget: undefined })
+    setMode(2)
+  }, [historyRequested])
   const [text, setText] = useState('')
   const input = useRef<HTMLTextAreaElement>(null)
   const [textHash, setTextHash] = useState<Digests>()

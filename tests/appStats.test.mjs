@@ -227,7 +227,10 @@ test('quick scan matches binary manifest and ABI paths without DEX, rejects a mi
 })
 test('changing a DEX-only rule does not invalidate quick scan features, full and quick records never mix', async () => {
   const quick = await fingerprints(rules, 'quick')
-  const changed = await fingerprints({ ...rules, pack: [] }, 'quick')
+  const changed = await fingerprints(
+    { ...rules, pack: rules.pack.map((r) => ({ ...r, jclass: [] })), anti: [] },
+    'quick'
+  )
   assert.equal(reuse({ ...quick, revision: 'r', data: second.data, info }, 'r', changed), 'hit')
   assert.equal(reuse({ ...quick, revision: 'r' }, 'r', await fingerprints(rules, 'full')), 'read')
 })
@@ -236,7 +239,7 @@ test('quick summaries retry incomplete split reads and exports identify skipped 
   const hash = await fingerprints(rules, 'quick')
   assert.equal(reuse({ ...hash, revision: 'r', data: { partial: true } }, 'r', hash), 'read')
   const json = JSON.parse(renderStats('json', rows, { mode: 'quick' }))
-  assert.deepEqual(json.skipped, ['pack', 'security'])
+  assert.deepEqual(json.skipped, ['security'])
   assert.deepEqual(JSON.parse(renderStats('json', rows, { mode: 'full' })).skipped, [])
 })
 test('same display name alone never collapses unrelated custom and catalog SDKs', () => {
@@ -522,4 +525,59 @@ test('cache validation checks summary entries before aggregating SDK and permiss
   assert.equal(status({ sdk: ['Mars'], identities: [null] }), 'match')
   assert.equal(status({ permission: [{}] }), 'read')
   assert.equal(status({ partial: undefined }), 'read')
+})
+
+test('quick pack matching reuses cached paths, excludes DEX and separates repeat ABIs from independent evidence', async () => {
+  const { quickInspector } = await import('../src/renderer/src/features/stats/quick.ts')
+  const current = await fingerprints(rules, 'quick')
+  const record = { ...current, revision: 'r', data: second.data, info }
+  const local = {
+    ...rules,
+    custom: [
+      { type: 11, name: 'libtest.so', label: '本地壳' },
+      { type: 13, name: 'libtest.so', label: '仅 DEX' }
+    ]
+  }
+  assert.equal(reuse(record, 'r', await fingerprints(local, 'quick')), 'match')
+  assert.equal(reuse(record, 'r', await fingerprints({ ...rules, pack: [] }, 'quick')), 'match')
+  const inspect = quickInspector(local)
+  const libs = ['lib/arm64-v8a/libjiagu.so', 'lib/x86/libjiagu.so', 'lib/x86/libtest.so'].map((path) => ({
+    path
+  }))
+  const data = summarize(matcher(info, inspect(libs)))
+  assert.deepEqual(data.pack.sort(), ['360加固', '本地壳'])
+  assert.match(data.detectionNotes.get('pack:360加固').join(' '), /疑似.*lib\/x86\/libjiagu.so/)
+  assert.match(data.detectionNotes.get('pack:本地壳')[0], /自定义/)
+  assert.deepEqual(inspect([]).packHits, [])
+  const extra = inspect([...libs, { path: 'lib/x86/libjgdtc.so' }])
+  assert.equal(summarize(matcher(info, extra)).packConfidence['360加固'], '较高')
+  assert.match(summarize(matcher(info, extra)).detectionNotes.get('pack:360加固').join(' '), /较高/)
+})
+
+test('pack coverage groups product variants by vendor and excludes SDK and packaging-only hits', async () => {
+  const { explain } = await import('../src/renderer/src/features/stats/explain.ts')
+  function row(id, labels) {
+    const packHits = labels.map((label) => ({
+      label,
+      source: 'ApkCheckPack',
+      kind: 'jclass',
+      pattern: 'Example',
+      path: 'classes2.dex'
+    }))
+    return { id, data: summarize(matcher(info, { ...emptyInspection(), packHits })) }
+  }
+  const app = row('a', ['腾讯乐固（VMP）', '腾讯加固', '爱加密5代壳'])
+  const list = [app, app, row('b', ['腾讯Bugly', 'XAPK内嵌', 'OPPO安全检测SDK']), failed]
+  const stats = aggregate(list)
+  assert.deepEqual(stats.hardening, { apps: 1, percent: 50, vendors: 2 })
+  assert.deepEqual(aggregate([failed]).hardening, { apps: 0, percent: 0, vendors: 0 })
+  const group = stats.pack.find((g) => g.name === '腾讯')
+  assert.equal(group.apps.length, 1)
+  assert.equal(group.percent, 50)
+  assert.match(explain('pack', group, {}).text, /腾讯乐固（VMP）.*classes2.dex/)
+  const json = JSON.parse(renderStats('json', list, { mode: 'full' }))
+  assert.equal(json.hardening.apps, 1)
+  assert.equal(json.apps[0].data.packConfidence['腾讯'], '疑似')
+  assert.equal(json.groups.pack.length, 2)
+  assert.match(renderStats('csv', list), /"加固分析","腾讯","1","50%"/)
 })

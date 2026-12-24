@@ -145,12 +145,17 @@ export default function Stats() {
   const reset = () => {
     update(initial)
     setStatus('idle')
-    setSource(undefined)
+    describe(undefined)
     snapshot.current = undefined
     notify('')
     last.current = undefined
     fail('')
   }
+  // Drop the target after the result view unmounts. This also retires React's
+  // previous render with its callbacks referencing the entire inventory.
+  useEffect(() => {
+    if (status === 'idle') setSource(undefined)
+  }, [status])
   function clearSelection() {
     setManual(undefined)
     if (scope === 'manual') setScope(defaultScope)
@@ -370,8 +375,8 @@ export default function Stats() {
           <section id={helpId} popover="auto" className="stat-mode-info" aria-label="扫描模式对比">
             <strong>快速扫描</strong>
             <p>
-              适合批量统计 SDK 和权限。仅读取应用清单和原生库路径，不传输整个 APK。仅靠 DEX 代码才能识别的 SDK
-              可能漏检。
+              仅读取应用清单和原生库路径，不传输整个 APK。可统计 SDK
+              和权限，并按原生库路径识别加固。依赖其他文件或 DEX 的特征可能漏检。
             </p>
             <strong>完整扫描</strong>
             <p>
@@ -429,6 +434,14 @@ export default function Stats() {
         <div className="stat-end">
           {!!rows.length && !running && (
             <>
+              <button
+                className="stat-link"
+                disabled={busy}
+                onClick={reset}
+                title="释放本次统计结果，保留增量扫描缓存"
+              >
+                清空结果
+              </button>
               <button className="stat-btn" disabled={busy} onClick={() => save('csv')}>
                 导出 CSV
               </button>
@@ -445,7 +458,7 @@ export default function Stats() {
       {status === 'idle' && (
         <p className="stat-mode-hint" id={hintId} role="status">
           {mode === 'quick'
-            ? '快速扫描适合批量统计 SDK 和权限，无需传输整个 APK。需要检测加固和安全特征时，请选完整扫描。'
+            ? '快速扫描统计 SDK 和权限，按原生库路径识别加固，无需传输整个 APK。完整扫描还会检查包内文件、DEX 和安全特征。'
             : '完整扫描会传输主包和分包，检查 DEX 和包内文件，检测加固和安全特征。应用越多，耗时越长。'}
         </p>
       )}
@@ -492,12 +505,11 @@ export default function Stats() {
           <progress max={total || 1} value={rows.length} />
         </div>
       )}
-      {!!rows.length ? (
+      {!!rows.length && snapshot.current ? (
         <Results
           addRule={edit}
           reanalyze={!locked && online && source ? reanalyze : undefined}
-          details={progress.details}
-          icons={progress.icons}
+          catalog={snapshot.current.catalog}
           mode={mode}
           rows={rows}
           open={!locked && online && source ? open : undefined}

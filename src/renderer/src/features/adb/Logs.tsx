@@ -41,6 +41,7 @@ import { AppPicker } from './AppPicker'
 import { LogLibrary, logView, type LogView } from './useLogLibrary'
 import { LogTime, LogSettings, LogDetail, Presets } from './LogDialogs'
 import { useLogStream } from './useLogStream'
+import { useDormant } from '../useDormant'
 import { useLogRegex } from './useLogRegex'
 
 type Modal = 'time' | 'apps' | 'settings' | 'presets' | LogRow[]
@@ -120,11 +121,12 @@ function LogViewer({
   const rules = useMemo(() => query(effective), [effective])
   const pattern = f.regex ? rules.term : ''
   const colors = useMemo(() => keywords(f.colors).slice(0, 32), [f.colors])
+  const dormant = useDormant(s.active)
   const { hits, error } = useLogRegex(
-    pattern,
+    dormant ? '' : pattern,
     rows,
     starred ? favorites : file,
-    rules.term || !colors.length ? '' : JSON.stringify(colors)
+    dormant || rules.term || !colors.length ? '' : JSON.stringify(colors)
   )
   const words = useMemo(
     () => (rules.term && !f.regex ? [rules.term, ...colors] : colors),

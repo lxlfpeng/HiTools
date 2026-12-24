@@ -28,7 +28,7 @@ import { FlatDialog } from '../../components/FlatDialog'
 import { renderReport, type Format } from './export'
 import './apk.scss'
 
-function ExportReport({ report, file }: { report: Analysis; file: File }) {
+function ExportReport({ report, file }: { report: Analysis; file: Pick<File, 'name' | 'size'> }) {
   const [visible, show] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, fail] = useState(false)
@@ -113,7 +113,9 @@ export default function Apk() {
   const [drag, setDrag] = useState(false)
   const [stage, setStage] = useState('')
   const [error, setError] = useState('')
-  const [file, setFile] = useState<File>()
+  const [file, setFile] = useState<Pick<File, 'name' | 'size'>>()
+  // Only local disk selections can be reused. Device transfers are memory-backed blobs.
+  const local = useRef<File | undefined>(undefined)
   const [report, setReport] = useState<Analysis>()
   const pick = () => input.current?.click()
   useCommand('apk', (command) => {
@@ -126,16 +128,22 @@ export default function Apk() {
     }
     if (current.current) {
       window.clearTimeout(current.current.timer)
-      current.current.worker.terminate()
+      const { worker } = current.current
+      worker.onmessage = worker.onerror = worker.onmessageerror = null
+      worker.terminate()
       current.current = null
     }
   }
   useEffect(() => stop, [])
+  // Release the small label after the old report subtree has detached.
+  useEffect(() => {
+    if (!stage && !report) setFile(undefined)
+  }, [stage, report])
   function clear(keepOrigin = false) {
     stop()
     setStage('')
     setError('')
-    setFile(undefined)
+    local.current = undefined
     setReport(undefined)
     if (!keepOrigin) setDeviceApp(undefined)
   }
@@ -144,8 +152,9 @@ export default function Apk() {
     useApp.setState({ pendingApk: undefined })
     void loadDevice(pending)
   }, [pending])
-  async function loadDevice(source: InstalledApp) {
+  async function loadDevice(source: InstalledApp, refresh = false) {
     clear()
+    setFile(undefined)
     setManage(false)
     setDeviceApp(source)
     const request = new AbortController()
@@ -160,6 +169,12 @@ export default function Apk() {
       if (transfer.current !== request) return
       stop()
       setStage('')
+      if (refresh && file && report) {
+        setFile(file)
+        setReport(report)
+        setError('设备安装包读取失败，已保留原报告。请连接原设备后重新分析。')
+        return
+      }
       setError(String(e).replace(/^.*?invoking remote method .*?: (?:Error: )?|^Error: /, ''))
     }
   }
@@ -172,7 +187,7 @@ export default function Apk() {
       return setError('不支持该文件格式，请选择 APK、APKS、APKM 或 XAPK。')
     if (!f.size || f.size > maxSize) return setError('请选择非空且不超过 512 MiB 的安装包。')
     setDeviceApp(source)
-    setFile(f)
+    setFile({ name: f.name, size: f.size })
     setStage('正在加载本地规则…')
     let worker: Worker | undefined
     try {
@@ -182,6 +197,7 @@ export default function Apk() {
         stop()
         setStage('')
         setError(message)
+        if (result && !source) local.current = f
         setReport(result)
       }
       current.current = { worker, timer: window.setTimeout(() => finish('分析超时，已停止。'), 90000) }
@@ -192,7 +208,7 @@ export default function Apk() {
           finish('安装包与所选应用不符，请刷新应用列表后重试。')
         else finish(data.error || '', data.result)
       }
-      worker.onerror = () => finish('分析任务异常终止，请重新选择文件。')
+      worker.onmessageerror = worker.onerror = () => finish('分析任务异常终止，请重新选择文件。')
       const rules = await window.desktop.apkRules()
       if (current.current?.worker !== worker) return
       setStage('正在读取安装包…')
@@ -278,6 +294,11 @@ export default function Apk() {
               <X />
             </button>
           </div>
+          {error && (
+            <p className="apk-warning" role="alert">
+              {error}
+            </p>
+          )}
           <Report report={report} file={file} />
           <div className="apk-footer">
             <span title={file.name}>
@@ -357,7 +378,9 @@ export default function Apk() {
         <Rules
           close={(changed) => {
             setManage(false)
-            if (changed && file && report) void open([file], deviceApp)
+            if (!changed || !report) return
+            if (deviceApp) void loadDevice(deviceApp, true)
+            else if (local.current) void open([local.current])
           }}
         />
       )}

@@ -130,9 +130,13 @@ try {
     await active.locator('[aria-orientation=horizontal]').waitFor()
     await send('layout')
     await active.locator('[aria-orientation=horizontal]').waitFor({ state: 'hidden' })
-    await p.waitForFunction(() => document.querySelector('.json-code').offsetWidth === 438, null, {
-      timeout: 800
-    })
+    // The OS can constrain the window to a smaller display. Exclude the 5px divider.
+    const split = active.locator(':scope > .flat-split')
+    const available = await split.evaluate((el) => el.clientWidth - 5)
+    assert.equal(
+      await active.locator('.json-code').evaluate((el) => el.offsetWidth),
+      Math.floor(available * 0.45)
+    )
   })
   await check('matching bracket', async () => {
     await editor.focus()

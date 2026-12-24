@@ -1,6 +1,7 @@
 import { antiTypes, packTypes } from '../../../../shared/apk'
 import { useState, type ReactNode } from 'react'
 import { Boxes, ChevronRight, Cpu, KeyRound, Layers3, Search } from 'lucide-react'
+import { useToolDormant } from '../useDormant'
 import { Copy } from '../shared'
 import type { Analysis } from './analyze'
 
@@ -78,6 +79,8 @@ function Results<T>({ data, search, render, filter, all, hint, empty }: ListProp
   const [q, setQ] = useState('')
   const [kind, setKind] = useState('')
   const [limit, setLimit] = useState(100)
+  const dormant = useToolDormant('apk')
+  if (dormant) return null
   const words = q.trim().toLowerCase().split(/\s+/)
   const items = data.filter((item) => {
     if (kind && filter?.(item) !== kind) return false
@@ -387,8 +390,10 @@ function ListTab({ tab, report: r }: { tab: number; report: Analysis }) {
   )
 }
 
-export function Report({ report: r, file }: { report: Analysis; file: File }) {
+export function Report({ report: r, file }: { report: Analysis; file: Pick<File, 'name' | 'size'> }) {
   const [tab, setTab] = useState(0)
+  const dormant = useToolDormant('apk')
+  if (dormant && (tab === 0 || tab === 5)) return null
   const features = r.buildFeatures
   const counts = [r.sdks.length, r.libraries.length, r.components.length, r.permissions.length]
   return (

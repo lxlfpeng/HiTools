@@ -32,6 +32,8 @@
     "dist": "npm run build && electron-builder",
     "lint": "eslint src tests",
     "format": "prettier --write src tests",
+    "test:storage": "npm run build && node --experimental-strip-types --test tests/storage.test.mjs && node tests/storageWindow.mjs",
+    "test:memory": "npm run build && node tests/memoryWindow.mjs",
     "test:json": "npm run build && node --experimental-strip-types --expose-gc tests/jsonEndings.mjs && node tests/jsonParity.mjs && node tests/jsonLarge.mjs",
     "test:json:large": "npm run build && node tests/jsonLarge.mjs",
     "test:review": "npm run build && node tests/regressions.mjs",
